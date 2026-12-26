@@ -3,6 +3,17 @@ export type ThemeMode = "system" | "light" | "dark";
 export type LanguageCode = "zh-CN" | "zh-TW" | "en" | "ja";
 export type SortField = "created" | "name" | "size" | "progress" | "speed";
 export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "disconnected";
+export type PlatformKind = "fnos" | "docker";
+export type UiMode = "iframe" | "standalone";
+
+export interface HealthInfo {
+  platform?: PlatformKind;
+  uiMode?: UiMode;
+  authRequired?: boolean;
+  authenticated?: boolean;
+  version?: string;
+  engineReady?: boolean;
+}
 
 export interface TaskError { message: string; params?: Record<string, string>; }
 
@@ -83,7 +94,7 @@ export interface RuntimeInfo {
 }
 
 export interface NasFsRoot {
-  path: string; name?: string; label?: string; source?: "share" | "authorized";
+  path: string; name?: string; label?: string; source?: "share" | "authorized" | "mount";
   isDefault?: boolean; exists?: boolean; writable?: boolean;
   freeBytes?: number | null; totalBytes?: number | null;
 }

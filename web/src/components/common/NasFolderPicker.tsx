@@ -17,10 +17,15 @@ export interface NasFolderPickerProps {
   onSelect: (path: string) => void;
 }
 
-const ERROR_TEXT: Record<string, string> = {
+const FNOS_ERROR_TEXT: Record<string, string> = {
   PERMISSION_DENIED: "当前目录没有访问权限，请检查飞牛应用文件夹权限或切回默认共享目录。",
   READ_ONLY_DIR: "当前目录仅有只读权限，无法写入下载文件或新建文件夹。请在飞牛系统设置中勾选「读写权限」或切回默认共享目录。",
   PATH_NOT_FOUND: "目录不存在或外接存储已离线，请切回默认共享目录。",
+};
+const DOCKER_ERROR_TEXT: Record<string, string> = {
+  PERMISSION_DENIED: "当前目录没有访问权限，请检查 Docker 卷挂载权限（PUID/PGID）或 GD_DOWNLOAD_ROOTS 配置。",
+  READ_ONLY_DIR: "当前目录仅有只读权限，无法写入下载文件或新建文件夹。请检查 Docker 卷挂载权限或切回默认挂载目录。",
+  PATH_NOT_FOUND: "目录不存在，请检查 Docker 卷挂载配置或切回默认挂载目录。",
 };
 
 const isUnder = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
@@ -81,6 +86,7 @@ function RootGroup({ title, hint, roots, isShare, currentPath, language, onSelec
 }
 
 export function NasFolderPicker({ open, onOpenChange, initialPath, onSelect }: NasFolderPickerProps) {
+  const platform = useAppStore((s) => s.platform);
   const language = useAppStore((s) => s.language);
   const recentFolders = useAppStore((s) => s.recentFolders);
   const addRecentFolder = useAppStore((s) => s.addRecentFolder);
@@ -138,10 +144,12 @@ export function NasFolderPicker({ open, onOpenChange, initialPath, onSelect }: N
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialPath]);
 
+  const isDocker = platform === "docker";
+  const errorMap = isDocker ? DOCKER_ERROR_TEXT : FNOS_ERROR_TEXT;
   const effectiveRoots = roots.length ? roots : data?.roots ?? [];
   const activeRoot = effectiveRoots.find((r) => currentPath && isUnder(currentPath, r.path));
   const isCurrentWritable = !error && data?.writable !== false && activeRoot?.writable !== false && activeRoot?.exists !== false;
-  const emptyMsg = loading ? "加载目录中…" : error ? "请从上方切换至其他已授权目录或默认共享目录" : !data?.entries.length ? "当前目录下无子文件夹" : null;
+  const emptyMsg = loading ? "加载目录中…" : error ? (isDocker ? "请从上方切换至其他 Docker 挂载目录" : "请从上方切换至其他已授权目录或默认共享目录") : !data?.entries.length ? "当前目录下无子文件夹" : null;
 
   const handleCreateFolder = async () => {
     const name = newFolderName.trim();
@@ -178,8 +186,14 @@ export function NasFolderPicker({ open, onOpenChange, initialPath, onSelect }: N
       }
     >
       <div className="flex flex-col gap-3">
-        <RootGroup title="应用默认共享目录" hint="开箱可用 · 文件管理可见" roots={effectiveRoots.filter((r) => !r.source || r.source === "share")} isShare currentPath={currentPath} language={language} onSelect={loadDir} />
-        <RootGroup title="已授权的 NAS 文件夹" roots={effectiveRoots.filter((r) => r.source === "authorized")} isShare={false} currentPath={currentPath} language={language} onSelect={loadDir} />
+        {platform === "docker" ? (
+          <RootGroup title="Docker 挂载目录" hint="通过容器卷映射可见" roots={effectiveRoots} isShare={false} currentPath={currentPath} language={language} onSelect={loadDir} />
+        ) : (
+          <>
+            <RootGroup title="应用默认共享目录" hint="开箱可用 · 文件管理可见" roots={effectiveRoots.filter((r) => !r.source || r.source === "share")} isShare currentPath={currentPath} language={language} onSelect={loadDir} />
+            <RootGroup title="已授权的 NAS 文件夹" roots={effectiveRoots.filter((r) => r.source === "authorized")} isShare={false} currentPath={currentPath} language={language} onSelect={loadDir} />
+          </>
+        )}
 
         {recentFolders.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -200,11 +214,11 @@ export function NasFolderPicker({ open, onOpenChange, initialPath, onSelect }: N
             <div className="flex items-start gap-2">
               <Icon name="warning" size={16} className="mt-0.5 shrink-0" />
               <span className="leading-relaxed">
-                {error ? (error.code && ERROR_TEXT[error.code]) || error.message : "当前目录为只读权限，仅支持浏览，无法保存下载文件。请在飞牛文件夹权限中勾选「读写权限」或切回默认共享目录。"}
+                {error ? (error.code && errorMap[error.code]) || error.message : (isDocker ? "当前目录为只读权限，仅支持浏览，无法保存下载文件。请检查 Docker 卷挂载权限或切回默认挂载目录。" : "当前目录为只读权限，仅支持浏览，无法保存下载文件。请在飞牛文件夹权限中勾选「读写权限」或切回默认共享目录。")}
               </span>
             </div>
             {defaultRoot && defaultRoot !== currentPath && (
-              <div className="flex justify-end"><Button size="sm" variant="tonal" onClick={() => loadDir(defaultRoot)}>一键切回默认共享目录</Button></div>
+              <div className="flex justify-end"><Button size="sm" variant="tonal" onClick={() => loadDir(defaultRoot)}>{isDocker ? "一键切回默认挂载目录" : "一键切回默认共享目录"}</Button></div>
             )}
           </div>
         )}
@@ -233,19 +247,30 @@ export function NasFolderPicker({ open, onOpenChange, initialPath, onSelect }: N
         </div>
 
         <div className="rounded-[16px] bg-[var(--md-sys-color-surface-container-low)] p-3 text-xs text-[var(--md-sys-color-on-surface-variant)] space-y-2">
-          <div className="flex items-start gap-2 leading-relaxed">
-            <Icon name="info" size={16} className="text-[var(--md-sys-color-primary)] mt-0.5 shrink-0" />
-            <span>
-              想保存到其他共享文件夹或外接硬盘？前往 <strong className="text-[var(--md-sys-color-on-surface)] font-medium">飞牛桌面 → 系统设置 → 应用 → Ghost Downloader → 文件夹权限</strong> 勾选<strong className="text-[var(--md-sys-color-on-surface)] font-medium">读写权限</strong>，保存并重启应用即可。
-            </span>
-          </div>
-          <button type="button" onClick={() => setUsbTipsOpen((v) => !v)} className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--md-sys-color-primary)] cursor-pointer hover:underline pl-6">
-            <Icon name={usbTipsOpen ? "chevron_down" : "chevron_right"} size={14} /><span>外接硬盘授权小贴士</span>
-          </button>
-          {usbTipsOpen && (
-            <div className="pl-6 text-[11px] leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-              外接 USB / 移动硬盘需先在飞牛「文件管理 → 设置」中将外接存储设为「所有账号可见」，然后再前往应用「文件夹权限」勾选该目录的读写权限并重启应用。
+          {platform === "docker" ? (
+            <div className="flex items-start gap-2 leading-relaxed">
+              <Icon name="info" size={16} className="text-[var(--md-sys-color-primary)] mt-0.5 shrink-0" />
+              <span>
+                想保存到其他宿主机或 NAS 目录？请在 <strong className="text-[var(--md-sys-color-on-surface)] font-medium">docker-compose.yml</strong> 或容器设置中添加卷映射，并在环境变量 <strong className="text-[var(--md-sys-color-on-surface)] font-medium">GD_DOWNLOAD_ROOTS</strong> 中追加对应容器路径后重启容器即可。
+              </span>
             </div>
+          ) : (
+            <>
+              <div className="flex items-start gap-2 leading-relaxed">
+                <Icon name="info" size={16} className="text-[var(--md-sys-color-primary)] mt-0.5 shrink-0" />
+                <span>
+                  想保存到其他共享文件夹或外接硬盘？前往 <strong className="text-[var(--md-sys-color-on-surface)] font-medium">飞牛桌面 → 系统设置 → 应用 → Ghost Downloader → 文件夹权限</strong> 勾选<strong className="text-[var(--md-sys-color-on-surface)] font-medium">读写权限</strong>，保存并重启应用即可。
+                </span>
+              </div>
+              <button type="button" onClick={() => setUsbTipsOpen((v) => !v)} className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--md-sys-color-primary)] cursor-pointer hover:underline pl-6">
+                <Icon name={usbTipsOpen ? "chevron_down" : "chevron_right"} size={14} /><span>外接硬盘授权小贴士</span>
+              </button>
+              {usbTipsOpen && (
+                <div className="pl-6 text-[11px] leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
+                  外接 USB / 移动硬盘需先在飞牛「文件管理 → 设置」中将外接存储设为「所有账号可见」，然后再前往应用「文件夹权限」勾选该目录的读写权限并重启应用。
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

@@ -9,10 +9,16 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from app.models.task import Task, TaskError, TaskStatus
 
 if TYPE_CHECKING:
-    from .client import NasClient
+    from .client import NasClient, NasCluster
 
 NAS_TASK_PREFIX = "nas:"
 VIDEO_EXTENSIONS = frozenset({".mp4", ".mkv", ".webm", ".mov", ".flv", ".avi", ".m4v", ".ts"})
+
+
+def makeNasTaskId(remoteId: str, serverId: str = "") -> str:
+    if serverId:
+        return f"{NAS_TASK_PREFIX}{serverId}:{remoteId}"
+    return f"{NAS_TASK_PREFIX}{remoteId}"
 
 
 def _parseStatus(raw: Any) -> TaskStatus:
@@ -47,7 +53,7 @@ def _parseError(raw: Any) -> TaskError | None:
 
 @dataclass(kw_only=True, eq=False)
 class NasTask(Task):
-    """In-memory mirror of a task running on a remote fnOS NAS."""
+    """In-memory mirror of a task running on a remote fnOS/Docker NAS."""
 
     canEdit: ClassVar[bool] = False
     hasOutputFile: ClassVar[bool] = False
@@ -55,6 +61,8 @@ class NasTask(Task):
 
     packId: str = "fnos_pack"
     remoteId: str = ""
+    serverId: str = ""
+    serverName: str = ""
     nasHost: str = ""
     nasHostname: str = ""
     remotePath: str = ""
@@ -72,9 +80,18 @@ class NasTask(Task):
 
     def __post_init__(self) -> None:
         if self.remoteId and not self.taskId.startswith(NAS_TASK_PREFIX):
-            self.taskId = f"{NAS_TASK_PREFIX}{self.remoteId}"
+            self.taskId = makeNasTaskId(self.remoteId, self.serverId)
         elif not self.remoteId and self.taskId.startswith(NAS_TASK_PREFIX):
-            self.remoteId = self.taskId[len(NAS_TASK_PREFIX):]
+            rest = self.taskId[len(NAS_TASK_PREFIX):]
+            if ":" in rest:
+                sid, rid = rest.split(":", 1)
+                if not self.serverId:
+                    self.serverId = sid
+                self.remoteId = rid
+            else:
+                self.remoteId = rest
+        if not self.serverName:
+            self.serverName = self.nasHostname or self.nasHost
         self.packId = "fnos_pack"
         super().__post_init__()
 
@@ -114,6 +131,9 @@ class NasTask(Task):
         data: dict[str, Any],
         nasHost: str = "",
         nasHostname: str = "",
+        *,
+        serverId: str = "",
+        serverName: str = "",
     ) -> NasTask:
         remoteId = str(data.get("id") or "")
         outputFolderStr = str(data.get("outputFolder") or "")
@@ -122,8 +142,10 @@ class NasTask(Task):
             name=str(data.get("name") or remoteId or "download"),
             url=str(data.get("url") or ""),
             packId="fnos_pack",
-            taskId=f"{NAS_TASK_PREFIX}{remoteId}",
+            taskId=makeNasTaskId(remoteId, serverId),
             remoteId=remoteId,
+            serverId=serverId,
+            serverName=serverName or nasHostname or nasHost,
             nasHost=nasHost,
             nasHostname=nasHostname,
             remotePath=remotePath,
@@ -268,19 +290,34 @@ class NasTask(Task):
 
 
 class MergedTaskServiceProxy:
-    """Thin proxy wrapping local TaskService + NasClient for TaskPage without polluting local TaskStore."""
+    """Thin proxy wrapping local TaskService + NasCluster (or single NasClient) for TaskPage."""
 
-    def __init__(self, localService: Any, nasClient: NasClient) -> None:
+    def __init__(self, localService: Any, nasSource: NasCluster | NasClient) -> None:
         self._local = localService
-        self._nas = nasClient
+        self._nas = nasSource
 
     @property
     def localService(self) -> Any:
         return self._local
 
     @property
-    def nasClient(self) -> NasClient:
+    def nasCluster(self) -> Any:
         return self._nas
+
+    @property
+    def nasClient(self) -> Any:
+        return self._nas.activeClient if hasattr(self._nas, "activeClient") else self._nas
+
+    def _clientFor(self, task: NasTask) -> NasClient | None:
+        if hasattr(self._nas, "clientById"):
+            client = self._nas.clientById(task.serverId) if task.serverId else None
+            return client or self._nas.activeClient
+        return self._nas
+
+    def _connectedClients(self) -> list[NasClient]:
+        if hasattr(self._nas, "connectedClients"):
+            return list(self._nas.connectedClients)
+        return [self._nas] if getattr(self._nas, "isConnected", False) else []
 
     @property
     def tasks(self) -> list[Task]:
@@ -293,49 +330,61 @@ class MergedTaskServiceProxy:
 
     def pause(self, task: Task) -> None:
         if isinstance(task, NasTask):
-            self._nas.runAsync(self._nas.pauseTask(task.remoteId))
+            client = self._clientFor(task)
+            if client is not None:
+                client.runAsync(client.pauseTask(task.remoteId))
             return
         self._local.pause(task)
 
     def start(self, task: Task) -> None:
         if isinstance(task, NasTask):
-            self._nas.runAsync(self._nas.resumeTask(task.remoteId))
+            client = self._clientFor(task)
+            if client is not None:
+                client.runAsync(client.resumeTask(task.remoteId))
             return
         self._local.start(task)
 
     def delete(self, task: Task, shouldDeleteFiles: bool = False) -> None:
         if isinstance(task, NasTask):
-            self._nas.runAsync(self._nas.deleteTask(task.remoteId, deleteFile=shouldDeleteFiles))
+            client = self._clientFor(task)
+            if client is not None:
+                client.runAsync(client.deleteTask(task.remoteId, deleteFile=shouldDeleteFiles))
             return
         self._local.delete(task, shouldDeleteFiles)
 
     def redownload(self, task: Task) -> None:
         if isinstance(task, NasTask):
-            self._nas.runAsync(self._nas.redownloadTask(task.remoteId))
+            client = self._clientFor(task)
+            if client is not None:
+                client.runAsync(client.redownloadTask(task.remoteId))
             return
         self._local.redownload(task)
 
     def pauseAll(self) -> None:
         self._local.pauseAll()
-        if self._nas.isConnected:
-            self._nas.runAsync(self._nas.rpc("pauseAll"))
+        for client in self._connectedClients():
+            client.runAsync(client.rpc("pauseAll"))
 
     def startAll(self) -> None:
         self._local.startAll()
-        if self._nas.isConnected:
-            self._nas.runAsync(self._nas.rpc("resumeAll"))
+        for client in self._connectedClients():
+            client.runAsync(client.rpc("resumeAll"))
 
     resumeAll = startAll
 
     def startSeeding(self, task: Task) -> None:
         if isinstance(task, NasTask):
-            self._nas.runAsync(self._nas.rpc("startSeeding", task.remoteId))
+            client = self._clientFor(task)
+            if client is not None:
+                client.runAsync(client.rpc("startSeeding", task.remoteId))
             return
         self._local.startSeeding(task)
 
     def stopSeeding(self, task: Task) -> None:
         if isinstance(task, NasTask):
-            self._nas.runAsync(self._nas.rpc("stopSeeding", task.remoteId))
+            client = self._clientFor(task)
+            if client is not None:
+                client.runAsync(client.rpc("stopSeeding", task.remoteId))
             return
         self._local.stopSeeding(task)
 
@@ -356,22 +405,28 @@ class MergedTaskServiceProxy:
 
     def setCategory(self, task: Task, categoryId: str) -> None:
         if isinstance(task, NasTask):
-            self._nas.runAsync(self._nas.rpc("setTaskCategory", json.dumps([task.remoteId]), categoryId))
+            client = self._clientFor(task)
+            if client is not None:
+                client.runAsync(client.rpc("setTaskCategory", json.dumps([task.remoteId]), categoryId))
             return
         self._local.setCategory(task, categoryId)
 
     def moveToFront(self, taskIds: list[str]) -> None:
         localIds: list[str] = []
-        nasIds: list[str] = []
+        byClient: dict[int, tuple[NasClient, list[str]]] = {}
         for tid in taskIds:
             if isinstance(tid, str) and tid.startswith(NAS_TASK_PREFIX):
-                nasIds.append(tid[len(NAS_TASK_PREFIX):])
+                task = self._nas.taskById(tid)
+                if isinstance(task, NasTask):
+                    client = self._clientFor(task)
+                    if client is not None and client.isConnected:
+                        byClient.setdefault(id(client), (client, []))[1].append(task.remoteId)
             else:
                 localIds.append(tid)
         if localIds:
             self._local.moveToFront(localIds)
-        if nasIds and self._nas.isConnected:
-            self._nas.runAsync(self._nas.rpc("moveToFront", json.dumps(nasIds)))
+        for client, remoteIds in byClient.values():
+            client.runAsync(client.rpc("moveToFront", json.dumps(remoteIds)))
 
     def waitingOrder(self) -> list[str]:
         order = list(self._local.waitingOrder())

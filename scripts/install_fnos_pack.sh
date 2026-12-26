@@ -2,7 +2,7 @@
 set -euo pipefail
 
 PACK_ID="fnos_pack"
-DOWNLOAD_URL="https://github.com/SaKuraSamui/Ghost-Downloader-for-fnOS/releases/latest/download/fnos_pack.zip"
+DOWNLOAD_URL="https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/latest/download/fnos_pack.zip"
 FEATURES_DIR=""
 ZIP_PATH=""
 UNINSTALL=0

@@ -8,7 +8,7 @@ Overrides only the genuine fnOS seams:
 """
 from __future__ import annotations
 
-import asyncio, inspect, json, secrets, socket, time
+import asyncio, inspect, json, secrets, socket, time, uuid
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
@@ -17,6 +17,7 @@ from loguru import logger
 
 from server.bootstrap import setup_engine_paths
 from server.flow_hub import FlowHub
+from server.platform_env import DEFAULT_STREAM_TOKEN_TTL, detectPlatform, signStreamToken
 
 setup_engine_paths()
 
@@ -143,6 +144,8 @@ class Bridge(UpstreamBridge):
         cfg.load(f"{APP_DATA_DIR}/UserConfig.json")
         if not (cfg.peerLinkToken.value or "").strip():
             cfg.set(cfg.peerLinkToken, secrets.token_urlsafe(24))
+        if not (cfg.serverId.value or "").strip():
+            cfg.set(cfg.serverId, uuid.uuid4().hex[:12])
         if self._nasFs is not None:
             _installSecurityHooks(self._nasFs)
 
@@ -163,6 +166,8 @@ class Bridge(UpstreamBridge):
         cfg.load(f"{APP_DATA_DIR}/UserConfig.json")
         if not (cfg.peerLinkToken.value or "").strip():
             cfg.set(cfg.peerLinkToken, secrets.token_urlsafe(24))
+        if not (cfg.serverId.value or "").strip():
+            cfg.set(cfg.serverId, uuid.uuid4().hex[:12])
 
         self._drafts = {
             "main": self._buildDraftAdapter("main", "draftState"),
@@ -189,9 +194,14 @@ class Bridge(UpstreamBridge):
 
     def _assertAllowedFolder(self, folder: Path | str) -> None:
         if self._nasFs is not None and str(folder).strip() and not self._nasFs.isPathAllowed(folder):
-            raise ValueError("目标目录不在允许访问的共享目录范围内")
+            msg = (
+                "目标目录不在允许访问的 Docker 挂载目录范围内（请检查卷挂载与 GD_DOWNLOAD_ROOTS 配置）"
+                if getattr(self._nasFs, "isMountMode", False)
+                else "目标目录不在允许访问的共享目录范围内"
+            )
+            raise ValueError(msg)
 
-    # ---- Seam 1: Shared asyncio lifecycle (BrowserService intentionally disabled on fnOS) ----
+    # ---- Seam 1: Shared asyncio lifecycle (BrowserService intentionally disabled on NAS) ----
 
     def activate(self) -> None:
         from app.config.paths import APP_DATA_DIR
@@ -201,7 +211,7 @@ class Bridge(UpstreamBridge):
         self._aria2RpcService.start()
         self._setupFlows()
         self._emitAria2Rpc()
-        logger.info("Engine started (fnOS headless, BrowserService disabled), dataDir={}", APP_DATA_DIR)
+        logger.info("Engine started ({} headless, BrowserService disabled), dataDir={}", detectPlatform(), APP_DATA_DIR)
 
     def start(self) -> None:
         self.activate()
@@ -273,8 +283,20 @@ class Bridge(UpstreamBridge):
             "enabled": bool(cfg.isPeerLinkEnabled.value),
             "port": int(cfg.peerLinkPort.value),
             "token": str(cfg.peerLinkToken.value or ""),
+            "serverId": str(cfg.serverId.value or ""),
+            "allowRemotePairing": bool(cfg.allowRemotePairing.value),
+            "discoverEnabled": bool(cfg.isDiscoverEnabled.value),
             "connectedPeers": list(self._connectedPeers.values()),
         }
+
+    def createStreamToken(self, taskId: str, ttl: int = DEFAULT_STREAM_TOKEN_TTL) -> str:
+        tid = str(taskId or "").strip()
+        if not tid:
+            raise ValueError("taskId is required")
+        secret = (cfg.peerLinkToken.value or "").strip()
+        if not secret:
+            raise ValueError("Peer Link token is not initialized")
+        return signStreamToken(secret, tid, ttl=int(ttl))
 
     def _emitPeerLink(self, *_args) -> None:
         self._flows.setState("peerLink", self.peerLinkStatus())
@@ -303,8 +325,9 @@ class Bridge(UpstreamBridge):
 
     async def requestPeerPair(self, clientName: str, version: str, address: str, timeout: float = 60.0) -> dict[str, Any]:
         hostname = socket.gethostname()
+        serverId = str(cfg.serverId.value or "")
         if self._peerPairFuture is not None and not self._peerPairFuture.done():
-            return {"approved": False, "token": None, "hostname": hostname, "reason": "已有待处理的配对请求"}
+            return {"approved": False, "token": None, "hostname": hostname, "serverId": serverId, "reason": "已有待处理的配对请求"}
         reqId = f"pair_{secrets.token_hex(8)}"
         self._peerPairRequest = {
             "id": reqId,
@@ -318,10 +341,10 @@ class Bridge(UpstreamBridge):
         try:
             approved = await asyncio.wait_for(fut, timeout=timeout)
             if approved:
-                return {"approved": True, "token": cfg.peerLinkToken.value, "hostname": hostname, "reason": None}
-            return {"approved": False, "token": None, "hostname": hostname, "reason": "已拒绝配对请求"}
+                return {"approved": True, "token": cfg.peerLinkToken.value, "hostname": hostname, "serverId": serverId, "reason": None}
+            return {"approved": False, "token": None, "hostname": hostname, "serverId": serverId, "reason": "已拒绝配对请求"}
         except asyncio.TimeoutError:
-            return {"approved": False, "token": None, "hostname": hostname, "reason": "配对请求超时"}
+            return {"approved": False, "token": None, "hostname": hostname, "serverId": serverId, "reason": "配对请求超时"}
         finally:
             if self._peerPairFuture is fut:
                 self._peerPairFuture = None

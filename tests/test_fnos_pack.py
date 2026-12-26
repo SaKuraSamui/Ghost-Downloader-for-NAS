@@ -379,7 +379,7 @@ async def test_nas_client_e2e_against_real_peer_link_server(tmp_path: Path) -> N
                     await asyncio.sleep(0.05)
                 assert len(client.tasks) == 1
                 t = client.tasks[0]
-                assert t.taskId == "nas:remote-t1" and t.status.name == "RUNNING"
+                assert t.remoteId == "remote-t1" and t.taskId == f"nas:{{client.profileId}}:remote-t1" and t.status.name == "RUNNING"
 
                 # 6. pause -> resume -> delete
                 await client.pauseTask(t.remoteId)

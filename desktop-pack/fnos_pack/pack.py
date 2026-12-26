@@ -1,4 +1,4 @@
-"""FeaturePack entrypoint for Ghost Downloader 3 fnOS NAS Peer Link."""
+"""FeaturePack entrypoint for Ghost Downloader 3 fnOS / Docker NAS Peer Link."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
@@ -9,7 +9,7 @@ from PySide6.QtCore import QTimer
 from app.config.cfg import ConfigItem, cfg
 from app.models.pack import FeaturePack, PackServices
 
-from .client import NasClient
+from .client import NasClient, NasCluster
 from .config import FnosConfig
 from .task import NasTask
 
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 class FnosPack(FeaturePack):
-    """Connects desktop Ghost Downloader 3 to a fnOS NAS instance over LAN Peer Link."""
+    """Connects desktop Ghost Downloader 3 to one or more fnOS / Docker NAS instances."""
 
     packId = "fnos_pack"
     config = FnosConfig()
@@ -27,11 +27,16 @@ class FnosPack(FeaturePack):
     def __init__(self, services: PackServices | None = None) -> None:
         super().__init__(services)
         runner = services.coroutineRunner if services is not None else None
-        self.client: NasClient = NasClient(self.config, runner=runner)
+        self.cluster: NasCluster = NasCluster(self.config, runner=runner)
         self._windowHook: Any = None
         self._syncTimer: QTimer | None = None
         self._watchedItems: list[ConfigItem] = []
         self._syncHooksInstalled = False
+
+    @property
+    def client(self) -> NasClient:
+        """Backward-compatible alias for the currently active NasClient."""
+        return self.cluster.activeClient
 
     @property
     def services(self) -> PackServices | None:
@@ -61,15 +66,14 @@ class FnosPack(FeaturePack):
         if self._syncHooksInstalled:
             return
         self._syncHooksInstalled = True
-        self._syncTimer = QTimer(self.client)
+        self._syncTimer = QTimer(self.cluster)
         self._syncTimer.setSingleShot(True)
         self._syncTimer.setInterval(500)
-        self._syncTimer.timeout.connect(self._triggerPcSync)
+        self._syncTimer.timeout.connect(self._triggerPcSyncAll)
 
-        self.client.connectionChanged.connect(self._onConnectionChangedForSync)
+        self.cluster.connectionChanged.connect(self._onClusterConnectionChanged)
         self.config.syncPcSettings.valueChanged.connect(self._onSyncToggleChanged)
 
-        # Watch safe general & non-fnos pack ConfigItems on global cfg
         for attrName in dir(cfg.__class__):
             if attrName.startswith("pack_FnosConfig_"):
                 continue
@@ -97,7 +101,7 @@ class FnosPack(FeaturePack):
             self._syncTimer.deleteLater()
             self._syncTimer = None
         for sig, slot in (
-            (self.client.connectionChanged, self._onConnectionChangedForSync),
+            (self.cluster.connectionChanged, self._onClusterConnectionChanged),
             (self.config.syncPcSettings.valueChanged, self._onSyncToggleChanged),
         ):
             try:
@@ -111,29 +115,36 @@ class FnosPack(FeaturePack):
                 pass
         self._watchedItems.clear()
 
-    def _onConnectionChangedForSync(self, connected: bool, _status: str) -> None:
-        if connected and self.config.syncPcSettings.value:
+    def _onClusterConnectionChanged(self, serverId: str, connected: bool, _status: str) -> None:
+        if not connected:
+            return
+        client = self.cluster.clientById(serverId)
+        if client is not None and client.profile is not None and client.profile.syncPcSettings:
             self._schedulePcSync(delayMs=200)
 
     def _onSyncToggleChanged(self, enabled: bool) -> None:
-        if enabled and self.client.isConnected:
+        if enabled and self.cluster.connectedClients:
             self._schedulePcSync(delayMs=100)
 
     def _onLocalConfigChanged(self, *_args: Any) -> None:
-        if self.config.syncPcSettings.value and self.client.isConnected:
+        if any(c.profile is not None and c.profile.syncPcSettings for c in self.cluster.connectedClients):
             self._schedulePcSync(delayMs=500)
 
     def _schedulePcSync(self, delayMs: int = 500) -> None:
         if self._syncTimer is not None:
             self._syncTimer.start(delayMs)
 
-    def _triggerPcSync(self) -> None:
-        if not (self.config.syncPcSettings.value and self.client.isConnected):
-            return
-        self.client.runAsync(
-            self.client.syncSettingsFromPc(cfg),
-            failed=lambda exc: logger.warning("Auto-sync PC settings to NAS failed: {}", repr(exc)),
-        )
+    def _triggerPcSyncAll(self) -> None:
+        for client in self.cluster.connectedClients:
+            profile = client.profile
+            if profile is not None and not profile.syncPcSettings:
+                continue
+            client.runAsync(
+                client.syncSettingsFromPc(cfg),
+                failed=lambda exc, name=client.displayName: logger.warning(
+                    "Auto-sync PC settings to {} failed: {}", name, repr(exc)
+                ),
+            )
 
     async def activate(self) -> None:
         runner = self._services.coroutineRunner if self._services is not None else None
@@ -142,12 +153,7 @@ class FnosPack(FeaturePack):
         else:
             self._installWindowHook()
 
-        if (
-            self.config.autoConnect.value
-            and self.config.host.value.strip()
-            and self.config.token.value.strip()
-        ):
-            await self.client.connect()
+        await self.cluster.connectAllAuto()
 
     async def deactivate(self) -> None:
         runner = self._services.coroutineRunner if self._services is not None else None
@@ -156,7 +162,7 @@ class FnosPack(FeaturePack):
         else:
             self._uninstallWindowHook()
 
-        await self.client.disconnect()
+        await self.cluster.disconnectAll()
 
     def taskCardClass(self, task: Task) -> type[TaskCard] | None:
         if isinstance(task, NasTask):

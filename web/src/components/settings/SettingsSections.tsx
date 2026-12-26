@@ -76,6 +76,7 @@ const LoadingPlaceholder = () => (
 );
 
 export function DownloadSettingsSection({ activeAnchor }: SectionProps) {
+  const platform = useAppStore((s) => s.platform);
   const settings = useAppStore((s) => s.settings);
   const ranges = useAppStore((s) => s.settingRanges);
   const updateSetting = useAppStore((s) => s.updateSetting);
@@ -83,13 +84,14 @@ export function DownloadSettingsSection({ activeAnchor }: SectionProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
   if (!settings) return <LoadingPlaceholder />;
 
+  const defaultDirLabel = platform === "docker" ? "默认挂载目录" : "默认共享目录";
   const handleRestoreDefaultFolder = async () => {
     try {
       const res = await bridge.getNasRoots();
       const target = res.defaultRoot || res.defaultFolder || res.roots?.find((r) => r.isDefault)?.path || res.roots?.[0]?.path;
-      if (!target) return showSnackbar("未获取到默认共享目录");
+      if (!target) return showSnackbar(`未获取到${defaultDirLabel}`);
       await updateSetting("downloadFolder", target);
-      showSnackbar(`已恢复默认共享目录：${target}`);
+      showSnackbar(`已恢复${defaultDirLabel}：${target}`);
     } catch (err) {
       showSnackbar(err instanceof Error ? err.message : String(err));
     }
@@ -110,7 +112,7 @@ export function DownloadSettingsSection({ activeAnchor }: SectionProps) {
           trailingExtra={
             <div className="flex items-center gap-1">
               <IconButton size="sm" variant="tonal" label="浏览 NAS 目录" onClick={() => setPickerOpen(true)}><Icon name="folder_open" size={18} /></IconButton>
-              <IconButton size="sm" variant="standard" label="恢复默认共享目录" onClick={handleRestoreDefaultFolder}><Icon name="refresh" size={18} /></IconButton>
+              <IconButton size="sm" variant="standard" label={`恢复${defaultDirLabel}`} onClick={handleRestoreDefaultFolder}><Icon name="refresh" size={18} /></IconButton>
             </div>
           }
         />
@@ -313,6 +315,7 @@ export function RuntimesSettingsSection({ activeAnchor }: SectionProps) {
 }
 
 export function ServiceSettingsSection({ activeAnchor }: SectionProps) {
+  const platform = useAppStore((s) => s.platform);
   const language = useAppStore((s) => s.language);
   const settings = useAppStore((s) => s.settings);
   const peerLink = useAppStore((s) => s.peerLink);
@@ -339,7 +342,10 @@ export function ServiceSettingsSection({ activeAnchor }: SectionProps) {
 
   return (
     <>
-      <SettingSection title="PC 桌面端互联 (fnOS 功能包)" description="配合桌面端 Ghost Downloader fnOS 功能包，局域网一键推送任务到 NAS 并实时同步进度">
+      <SettingSection
+        title={platform === "docker" ? "PC 桌面端互联 (NAS 功能包)" : "PC 桌面端互联 (fnOS 功能包)"}
+        description={platform === "docker" ? "使用桌面端 Ghost Downloader NAS 互联功能包连接此容器，一键推送任务并实时同步进度" : "配合桌面端 Ghost Downloader fnOS 功能包，局域网一键推送任务到 NAS 并实时同步进度"}
+      >
         <SwitchSettingRow
           title="启用 PC 互联服务"
           subtitle={peerEnabled ? `监听端口 ${peerPort} · ${connectedPeers.length > 0 ? `已连接 ${connectedPeers.length} 台设备` : "等待桌面端连接"}` : "已关闭"}
@@ -454,17 +460,19 @@ export function AppearanceSettingsSection() {
 }
 
 export function AboutSettingsSection() {
+  const platform = useAppStore((s) => s.platform);
   const connection = useAppStore((s) => s.connection);
   const [health, setHealth] = useState<{ version?: string; engineReady?: boolean } | null>(null);
   useEffect(() => {
     fetch(resolveApiUrl("api/health")).then((r) => r.json()).then((res) => setHealth(res?.data ?? res)).catch(() => {});
   }, []);
 
+  const isDocker = platform === "docker";
   return (
-    <SettingSection title="关于 Ghost Downloader for fnOS">
-      <SettingRowBase title="Ghost Downloader (fnOS 原生版)" subtitle="基于 Ghost-Downloader-3 核心引擎 · Material Design 3 WebUI" leading={<Icon name="download" size={22} />} />
+    <SettingSection title={isDocker ? "关于 Ghost Downloader (Docker NAS)" : "关于 Ghost Downloader for fnOS"}>
+      <SettingRowBase title={isDocker ? "Ghost Downloader (Docker NAS 版)" : "Ghost Downloader (fnOS 原生版)"} subtitle="基于 Ghost-Downloader-3 核心引擎 · Material Design 3 WebUI" leading={<Icon name="download" size={22} />} />
       <SettingRowBase title="引擎版本" subtitle={health?.version || "4.x"} />
-      <SettingRowBase title="连接状态" subtitle={connection === "connected" ? "已通过统一网关连接至后台引擎" : connection} />
+      <SettingRowBase title="连接状态" subtitle={connection === "connected" ? (isDocker ? "已连接至容器内下载引擎" : "已通过统一网关连接至后台引擎") : connection} />
     </SettingSection>
   );
 }

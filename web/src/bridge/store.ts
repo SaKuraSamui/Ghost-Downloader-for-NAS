@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { bridge } from "./client";
 import type {
   Aria2RpcState, CategoryState, ConnectionStatus, DraftProjection, LanguageCode, NameConflict,
-  NoticeEvent, PackDiscoveryEntry, PeerLinkState, PeerPairRequest, SettingRange, Settings, SortField, TaskUiState, ThemeMode,
+  NoticeEvent, PackDiscoveryEntry, PeerLinkState, PeerPairRequest, PlatformKind, SettingRange, Settings, SortField, TaskUiState, ThemeMode, UiMode,
 } from "../types/bridge";
 import { formatSize } from "../utils/format";
 
@@ -17,6 +17,11 @@ const writeLS = (k: string, v: unknown) => {
 export interface SnackbarItem { id: number; message: string; actionLabel?: string; onAction?: () => void; }
 
 export interface AppStore {
+  platform: PlatformKind;
+  uiMode: UiMode;
+  authRequired: boolean;
+  authenticated: boolean;
+  healthReady: boolean;
   connection: ConnectionStatus;
   hasLoadedTasks: boolean;
   rawTasks: TaskUiState[];
@@ -44,6 +49,8 @@ export interface AppStore {
   recentFolders: string[];
 
   initBridge: () => () => void;
+  login: (username: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
   setActiveTab: (tab: "tasks" | "settings") => void;
   setSelectedTaskId: (id: string | null) => void;
   setDraftModalOpen: (open: boolean) => void;
@@ -71,6 +78,11 @@ export const useAppStore = create<AppStore>((set, get) => {
   };
 
   return {
+    platform: "fnos",
+    uiMode: "iframe",
+    authRequired: false,
+    authenticated: true,
+    healthReady: false,
     connection: "connecting",
     hasLoadedTasks: false,
     rawTasks: [],
@@ -121,6 +133,16 @@ export const useAppStore = create<AppStore>((set, get) => {
     updateSetting: (key, value) => safeInvoke("setSetting", key, value),
     resolvePeerPair: (id, approved) => { set({ peerPairRequest: null }); return safeInvoke("approvePeerPair", id, approved); },
     resolveNameConflict: (id, choice, rest) => { set({ nameConflict: null }); return safeInvoke("setNameConflictChoice", id, choice, rest); },
+    login: async (username, password) => {
+      await bridge.login(username, password);
+      set({ authenticated: true });
+      bridge.connect();
+    },
+    logout: async () => {
+      try { await bridge.logout(); } catch { /* ignore */ }
+      bridge.disconnect();
+      set({ authenticated: false, tasks: [], rawTasks: [], progressMap: {}, hasLoadedTasks: false });
+    },
 
     initBridge: () => {
       const unsubs = [
@@ -176,8 +198,31 @@ export const useAppStore = create<AppStore>((set, get) => {
           if (msg) get().showSnackbar(msg, n.action);
         }),
       ];
-      bridge.connect();
-      return () => { unsubs.forEach((u) => u()); bridge.disconnect(); };
+      let cancelled = false;
+      const paramPlatform = new URLSearchParams(window.location.search).get("platform");
+      const overridePlatform: PlatformKind | null = paramPlatform === "docker" || paramPlatform === "fnos" ? paramPlatform : null;
+
+      bridge.fetchHealth()
+        .then((h) => {
+          if (cancelled) return;
+          const platform: PlatformKind = overridePlatform ?? (h?.platform === "docker" ? "docker" : "fnos");
+          const uiMode: UiMode = overridePlatform
+            ? (overridePlatform === "docker" ? "standalone" : "iframe")
+            : (h?.uiMode === "standalone" || platform === "docker" ? "standalone" : "iframe");
+          const authRequired = Boolean(h?.authRequired);
+          const authenticated = authRequired ? Boolean(h?.authenticated) : true;
+          set({ platform, uiMode, authRequired, authenticated, healthReady: true });
+          if (authenticated) bridge.connect();
+        })
+        .catch(() => {
+          if (cancelled) return;
+          const platform: PlatformKind = overridePlatform ?? "fnos";
+          const uiMode: UiMode = platform === "docker" ? "standalone" : "iframe";
+          set({ platform, uiMode, authRequired: false, authenticated: true, healthReady: true });
+          bridge.connect();
+        });
+
+      return () => { cancelled = true; unsubs.forEach((u) => u()); bridge.disconnect(); };
     },
   };
 });

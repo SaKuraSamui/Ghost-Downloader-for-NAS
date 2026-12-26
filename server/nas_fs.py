@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-RootSource = Literal["share", "authorized"]
+RootSource = Literal["share", "authorized", "mount"]
 
 
 class FsError(Exception):
@@ -25,7 +25,15 @@ class RootSpec:
 
 
 def _defaultWritable(path: Path) -> bool:
-    return path.is_dir() and os.access(path, os.W_OK | os.X_OK)
+    if not path.is_dir():
+        return False
+    if hasattr(os, "statvfs") and hasattr(os, "ST_RDONLY"):
+        try:
+            if os.statvfs(path).f_flag & os.ST_RDONLY:
+                return False
+        except OSError:
+            pass
+    return os.access(path, os.W_OK | os.X_OK)
 
 
 def _diskUsage(path: Path) -> tuple[int | None, int | None]:
@@ -64,8 +72,13 @@ class NasFilesystem:
             raise ValueError("NasFilesystem requires at least one allowed root")
         self._specs = tuple(specs)
         self._roots = tuple(s.path for s in specs)
+        self._isMountMode = all(s.source == "mount" for s in specs)
         candidate = (defaultFolder or self._roots[0]).resolve()
         self._defaultFolder = candidate if self._matchingRoot(candidate) else self._roots[0]
+
+    @property
+    def isMountMode(self) -> bool:
+        return self._isMountMode
 
     @property
     def roots(self) -> tuple[Path, ...]:
@@ -120,7 +133,12 @@ class NasFilesystem:
             p = Path(rawPath.strip())
             target = (p if p.is_absolute() else self._defaultFolder / p).resolve()
         if self._matchingRoot(target) is None:
-            raise FsError("PERMISSION_DENIED", "路径不在允许访问的共享目录范围内", 403, self._errParams(rawPath))
+            msg = (
+                "路径不在允许访问的 Docker 挂载目录范围内（请检查卷挂载与 GD_DOWNLOAD_ROOTS 配置）"
+                if self._isMountMode
+                else "路径不在允许访问的共享目录范围内"
+            )
+            raise FsError("PERMISSION_DENIED", msg, 403, self._errParams(rawPath))
         if mustExist and not target.exists():
             raise FsError("PATH_NOT_FOUND", f"路径不存在: {rawPath}", 404, self._errParams(target))
         return target
@@ -178,9 +196,19 @@ class NasFilesystem:
             parent = target.parent
 
         if self._matchingRoot(target) is None:
-            raise FsError("PERMISSION_DENIED", "目标目录不在允许访问的共享目录范围内", 403, self._errParams(target))
+            msg = (
+                "目标目录不在允许访问的 Docker 挂载目录范围内（请检查卷挂载与 GD_DOWNLOAD_ROOTS 配置）"
+                if self._isMountMode
+                else "目标目录不在允许访问的共享目录范围内"
+            )
+            raise FsError("PERMISSION_DENIED", msg, 403, self._errParams(target))
         if parent.exists() and not self._checkWritable(parent):
-            raise FsError("READ_ONLY_DIR", "当前目录为只读或未授予写入权限", 403, self._errParams(parent))
+            msg = (
+                "当前挂载目录为只读或 PUID/PGID 缺少写入权限"
+                if self._isMountMode
+                else "当前目录为只读或未授予写入权限"
+            )
+            raise FsError("READ_ONLY_DIR", msg, 403, self._errParams(parent))
 
         try:
             target.mkdir(parents=False, exist_ok=True)

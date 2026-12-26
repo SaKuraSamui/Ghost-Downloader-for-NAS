@@ -1,0 +1,32 @@
+# Git & CI
+.git
+.github
+.gitignore
+
+# Upstream & local dev artifacts
+.upstream
+.dev_data
+.tools
+.pytest_cache
+.mypy_cache
+.ruff_cache
+build
+dist
+
+# Generated / platform-specific directories not needed for Docker build
+server/vendor_engine
+web/node_modules
+web/dist
+desktop-pack
+fpk
+docs
+tests
+
+# Python caches & packages
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+*.fpk
+*.zip
+*.log
+*.md

@@ -1,4 +1,4 @@
-import type { ConnectionStatus, NasFsListResponse, NasFsRootsResponse } from "../types/bridge";
+import type { ConnectionStatus, HealthInfo, NasFsListResponse, NasFsRootsResponse } from "../types/bridge";
 
 type Listener = (key: string, data: unknown) => void;
 type StatusListener = (status: ConnectionStatus) => void;
@@ -194,6 +194,26 @@ export class BridgeClient {
 
   getNasDownloadUrl(path: string): string {
     return resolveApiUrl(`api/fs/download?path=${encodeURIComponent(path)}`);
+  }
+
+  getTaskStreamUrl(taskId: string): string {
+    return resolveApiUrl(`api/tasks/${encodeURIComponent(taskId)}/stream`);
+  }
+
+  fetchHealth(): Promise<HealthInfo> {
+    return fetchJson<HealthInfo>("api/health");
+  }
+
+  async login(username: string, password: string): Promise<void> {
+    await fetchJson("api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+  }
+
+  async logout(): Promise<void> {
+    await fetchJson("api/auth/logout", { method: "POST" });
   }
 }
 

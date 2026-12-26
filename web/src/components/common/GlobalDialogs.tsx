@@ -26,7 +26,7 @@ export function ReconnectBanner() {
 }
 
 export function GlobalDialogs() {
-  const { language, peerPairRequest, resolvePeerPair, nameConflict, resolveNameConflict } = useAppStore();
+  const { platform, language, peerPairRequest, resolvePeerPair, nameConflict, resolveNameConflict } = useAppStore();
   const [applyToRest, setApplyToRest] = useState(false);
 
   return (
@@ -45,7 +45,7 @@ export function GlobalDialogs() {
       >
         {peerPairRequest && (
           <div className="text-sm text-[var(--md-sys-color-on-surface-variant)] space-y-2">
-            <p>检测到桌面端 Ghost Downloader 请求与当前飞牛 NAS 建立互联：</p>
+            <p>检测到桌面端 Ghost Downloader 请求与当前{platform === "docker" ? " Docker NAS " : "飞牛 NAS "}建立互联：</p>
             <div className="rounded-[12px] bg-[var(--md-sys-color-surface-container-low)] p-3 text-xs font-mono space-y-1">
               <div>设备名称: {peerPairRequest.clientName || "未知设备"}</div>
               {peerPairRequest.version && <div>插件版本: v{peerPairRequest.version}</div>}

@@ -148,9 +148,9 @@ class WindowHook(QObject):
         localService = getattr(taskPage, "_taskService", None)
         if localService is None:
             return
-        client = self._pack.client
+        source = getattr(self._pack, "cluster", None) or self._pack.client
         if not isinstance(localService, MergedTaskServiceProxy):
-            taskPage._taskService = MergedTaskServiceProxy(localService, client)
+            taskPage._taskService = MergedTaskServiceProxy(localService, source)
 
         def onTasksChanged() -> None:
             try:
@@ -182,10 +182,10 @@ class WindowHook(QObject):
             except RuntimeError:
                 pass
 
-        client.tasksChanged.connect(onTasksChanged)
-        client.taskProgressChanged.connect(onProgressChanged)
+        source.tasksChanged.connect(onTasksChanged)
+        source.taskProgressChanged.connect(onProgressChanged)
         taskPage.destroyed.connect(
-            lambda *_: self._disconnectTaskPageSignals(client, onTasksChanged, onProgressChanged)
+            lambda *_: self._disconnectTaskPageSignals(source, onTasksChanged, onProgressChanged)
         )
         onTasksChanged()
 

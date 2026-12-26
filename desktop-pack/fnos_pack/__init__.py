@@ -1,18 +1,30 @@
-"""Ghost Downloader 3 desktop FeaturePack for fnOS NAS Peer Link."""
+"""Ghost Downloader 3 desktop FeaturePack for fnOS / Docker NAS Peer Link."""
 from __future__ import annotations
 
-from .client import NasClient, NasRpcError, detectLocalPlayers, launchExternalPlayer
-from .config import FnosConfig
+from .client import (
+    Endpoint,
+    NasClient,
+    NasCluster,
+    NasRpcError,
+    detectLocalPlayers,
+    discoverServers,
+    launchExternalPlayer,
+)
+from .config import FnosConfig, ServerProfile
 from .pack import FnosPack
 from .task import MergedTaskServiceProxy, NasTask
 
 __all__ = [
+    "Endpoint",
     "FnosConfig",
     "FnosPack",
     "MergedTaskServiceProxy",
     "NasClient",
+    "NasCluster",
     "NasRpcError",
     "NasTask",
+    "ServerProfile",
     "detectLocalPlayers",
+    "discoverServers",
     "launchExternalPlayer",
 ]

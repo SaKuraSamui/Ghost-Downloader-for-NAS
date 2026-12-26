@@ -34,6 +34,7 @@ function getDraftItemIcon(item: DraftItem): IconName {
 }
 
 export function DraftModal({ open, onOpenChange, initialUrls }: DraftModalProps) {
+  const platform = useAppStore((s) => s.platform);
   const language = useAppStore((s) => s.language);
   const draft = useAppStore((s) => s.draft);
   const settings = useAppStore((s) => s.settings);
@@ -284,7 +285,7 @@ export function DraftModal({ open, onOpenChange, initialUrls }: DraftModalProps)
           <div className="rounded-[20px] bg-[var(--md-sys-color-surface)] border border-[var(--md-sys-color-outline-variant)]/50 p-4 space-y-3.5">
             <div className="text-xs font-semibold uppercase tracking-wider text-[var(--md-sys-color-primary)]">{translate(language, "downloadSettings")}</div>
             <div className="flex items-end gap-2">
-              <TextField className="flex-1" label={translate(language, "downloadPath")} value={folder} onChange={(e) => setFolderOverride(e.target.value)} placeholder="/vol1/1000/GhostDownloader/downloads" error={folder.length > 0 && !isValidPath(folder)} disabled={working} />
+              <TextField className="flex-1" label={translate(language, "downloadPath")} value={folder} onChange={(e) => setFolderOverride(e.target.value)} placeholder={platform === "docker" ? "/downloads" : "/vol1/1000/GhostDownloader/downloads"} error={folder.length > 0 && !isValidPath(folder)} disabled={working} />
               <Button variant="tonal" icon={<Icon name="folder_open" size={18} />} onClick={() => setPickerOpen(true)} disabled={working} className="h-11 shrink-0">{translate(language, "browseNas")}</Button>
             </div>
             <div>

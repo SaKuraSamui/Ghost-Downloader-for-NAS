@@ -7,7 +7,7 @@
 $ErrorActionPreference = "Stop"
 
 $PackId = "fnos_pack"
-$DownloadUrl = "https://github.com/SaKuraSamui/Ghost-Downloader-for-fnOS/releases/latest/download/fnos_pack.zip"
+$DownloadUrl = "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/latest/download/fnos_pack.zip"
 
 if ([string]::IsNullOrWhiteSpace($FeaturesDir)) {
     if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {

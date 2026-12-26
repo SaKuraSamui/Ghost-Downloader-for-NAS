@@ -20,6 +20,7 @@ from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     CheckableMenu,
+    ComboBox,
     FluentIcon,
     IconWidget,
     ImageLabel,
@@ -637,7 +638,8 @@ class NasDraftController(QObject):
     ) -> None:
         super().__init__(dialog)
         self._pack = pack
-        self._client = pack.client
+        self._cluster = getattr(pack, "cluster", None)
+        self._selectedServerId: str = ""
         self._config = pack.config
         self._runner = pack.services.coroutineRunner if getattr(pack, "services", None) is not None else None
         self._dialog = dialog
@@ -674,7 +676,28 @@ class NasDraftController(QObject):
 
         self._initUI()
         self._bind()
+        self._refreshServerCombo()
         self._applyInitialMode()
+
+    @property
+    def _client(self):
+        if self._cluster is not None:
+            if self._selectedServerId:
+                c = self._cluster.clientById(self._selectedServerId)
+                if c is not None:
+                    return c
+            return self._cluster.activeClient
+        return self._pack.client
+
+    def _isMultiServer(self) -> bool:
+        return bool(self._cluster is not None and getattr(self._cluster, "isMultiServer", False))
+
+    def _currentLastFolder(self) -> str:
+        return (
+            str(getattr(self._client, "lastFolder", "") or "").strip()
+            or str(self._config.lastNasFolder.value or "").strip()
+            or str(getattr(self._client, "defaultRoot", "") or "").strip()
+        )
 
     def _initUI(self) -> None:
         self.targetSwitch = SegmentedWidget(self._dialog)
@@ -683,18 +706,31 @@ class NasDraftController(QObject):
         self.targetSwitch.setFixedHeight(28)
         self.targetSwitch.setMinimumWidth(110)
 
+        self.serverCombo = ComboBox(self._dialog)
+        self.serverCombo.setFixedHeight(26)
+        self.serverCombo.setMinimumWidth(120)
+        self.serverCombo.setMaximumWidth(180)
+        self.serverCombo.hide()
+
         # Insert vertically centered right after titleLabel so headerLayout height never changes
         titleIdx = self._dialog.headerLayout.indexOf(self._dialog.titleLabel)
         insertAt = titleIdx + 1 if titleIdx >= 0 else 1
         self._dialog.headerLayout.insertSpacing(insertAt, 12)
         self._dialog.headerLayout.insertWidget(insertAt + 1, self.targetSwitch, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._dialog.headerLayout.insertWidget(insertAt + 2, self.serverCombo, 0, Qt.AlignmentFlag.AlignVCenter)
 
     def _bind(self) -> None:
         self.targetSwitch.currentItemChanged.connect(self._onModeChanged)
+        self.serverCombo.currentIndexChanged.connect(self._onServerComboChanged)
         self._dialog.urlEdit.textChanged.connect(self._onUrlTextChanged)
 
-        self._client.connectionChanged.connect(self._onConnectionChanged)
-        self._client.draftChanged.connect(self._onDraftChanged)
+        if self._cluster is not None:
+            self._cluster.serversChanged.connect(self._refreshServerCombo)
+            self._cluster.connectionChanged.connect(self._onClusterConnectionChanged)
+            self._cluster.draftChanged.connect(self._onClusterDraftChanged)
+        else:
+            self._pack.client.connectionChanged.connect(self._onConnectionChanged)
+            self._pack.client.draftChanged.connect(self._onDraftChanged)
 
         # Rewire DraftCardGroup.refreshRequested
         try:
@@ -739,11 +775,74 @@ class NasDraftController(QObject):
         self._dialog._accept = self._wrappedAccept
         self._dialog.done = self._wrappedDone
 
-    def _applyInitialMode(self) -> None:
+    def _resolvePreferredTarget(self) -> tuple[str, str]:
+        """Return (mode: 'pc'|'nas', serverId)."""
+        if self._cluster is not None:
+            resolver = getattr(self._config, "resolveDefaultTarget", None)
+            resolved = resolver(self._cluster.profiles) if callable(resolver) else str(self._config.defaultTarget.value or "pc")
+            if resolved == "pc":
+                return "pc", self._selectedServerId or self._cluster.activeServerId
+            if self._cluster.clientById(resolved) is not None:
+                return "nas", resolved
+            return "nas", self._cluster.activeServerId
         preferred = str(self._config.defaultTarget.value or "pc")
-        initial = "nas" if preferred == "nas" else "pc"
-        self.targetSwitch.setCurrentItem(initial)
-        self._setMode(initial)
+        return ("nas" if preferred == "nas" else "pc"), ""
+
+    def _refreshServerCombo(self) -> None:
+        if self._cluster is None:
+            self.serverCombo.hide()
+            return
+        profiles = list(self._cluster.profiles)
+        with QSignalBlocker(self.serverCombo):
+            self.serverCombo.clear()
+            for prof in profiles:
+                client = self._cluster.clientById(prof.id)
+                dot = "● " if (client is not None and client.isConnected) else "○ "
+                self.serverCombo.addItem(f"{dot}{prof.displayName}", userData=prof.id)
+            targetId = self._selectedServerId or self._cluster.activeServerId
+            idx = self.serverCombo.findData(targetId)
+            if idx < 0 and self.serverCombo.count() > 0:
+                idx = 0
+                targetId = str(self.serverCombo.itemData(0) or "")
+            if idx >= 0:
+                self.serverCombo.setCurrentIndex(idx)
+            self._selectedServerId = targetId
+        self.serverCombo.setVisible(self._mode == "nas" and self._isMultiServer())
+
+    def _onServerComboChanged(self, index: int) -> None:
+        if index < 0 or self._cluster is None:
+            return
+        serverId = str(self.serverCombo.itemData(index) or "")
+        if not serverId or serverId == self._selectedServerId:
+            return
+        self._selectedServerId = serverId
+        self._lastSentUrls = []
+        if self._mode != "nas":
+            return
+        self._nasParseTimer.stop()
+        self._subworkerTimer.stop()
+        self._dialog.progressBar.hide()
+        self._applyNasOptionsEnabled(self._client.isConnected)
+        if self._client.isConnected:
+            self._ensureRootsLoaded()
+            draftState = getattr(self._client, "draftState", {}) or {}
+            self._syncNasOptionWidgets(draftState)
+            lastFolder = self._currentLastFolder()
+            if lastFolder:
+                self._client.runAsync(self._client.setDraftOutputFolder(lastFolder), owner=self)
+            self._renderNasDraft(draftState)
+            if self._dialog._urls():
+                self._sendUrlsToNas()
+        else:
+            self._renderNasDisconnected()
+
+    def _applyInitialMode(self) -> None:
+        mode, serverId = self._resolvePreferredTarget()
+        if serverId:
+            self._selectedServerId = serverId
+            self._refreshServerCombo()
+        self.targetSwitch.setCurrentItem(mode)
+        self._setMode(mode)
 
     def onDialogShown(self) -> None:
         # Refresh saved PC defaults after TaskDraftDialog.optionGroup.reset() ran
@@ -752,13 +851,16 @@ class NasDraftController(QObject):
                 self._savedPcFolder = self._picker.path()
             if self._slider is not None:
                 self._savedPcSubworker = self._slider.value()
-        preferred = str(self._config.defaultTarget.value or "pc")
+        mode, serverId = self._resolvePreferredTarget()
         if not self._dialog._urls():
             self._lastSentUrls = []
-            target = preferred if preferred in ("pc", "nas") else "pc"
-            self.targetSwitch.setCurrentItem(target)
-            self._setMode(target)
+            if serverId:
+                self._selectedServerId = serverId
+            self._refreshServerCombo()
+            self.targetSwitch.setCurrentItem(mode)
+            self._setMode(mode)
         elif self._mode == "nas" and self._client.isConnected:
+            self._refreshServerCombo()
             self._syncNasOptionWidgets(getattr(self._client, "draftState", {}) or {})
             self._nasParseTimer.start(50)
 
@@ -771,6 +873,7 @@ class NasDraftController(QObject):
         isNas = mode == "nas"
 
         self._dialog.importButton.setVisible((not isNas) and bool(getattr(self._dialog, "_fileTypes", None)))
+        self.serverCombo.setVisible(isNas and self._isMultiServer())
 
         if isNas:
             if prevMode != "nas":
@@ -787,7 +890,7 @@ class NasDraftController(QObject):
                 self._ensureRootsLoaded()
                 draftState = getattr(self._client, "draftState", {}) or {}
                 self._syncNasOptionWidgets(draftState)
-                lastFolder = str(self._config.lastNasFolder.value or "").strip()
+                lastFolder = self._currentLastFolder()
                 if lastFolder:
                     self._client.runAsync(self._client.setDraftOutputFolder(lastFolder), owner=self)
                 self._renderNasDraft(draftState)
@@ -833,8 +936,7 @@ class NasDraftController(QObject):
         if self._picker is not None:
             folder = (
                 (str(draftState.get("outputFolder") or "") if isinstance(draftState, dict) else "")
-                or str(self._config.lastNasFolder.value or "").strip()
-                or getattr(self._client, "defaultRoot", "")
+                or self._currentLastFolder()
             )
             if folder:
                 with QSignalBlocker(self._picker.lineEdit):
@@ -889,12 +991,12 @@ class NasDraftController(QObject):
     def _renderNasDisconnected(self) -> None:
         self._clearDraftGroup()
         if self._picker is not None:
-            lastNas = str(self._config.lastNasFolder.value or "").strip()
+            lastNas = str(getattr(self._client, "lastFolder", "") or "").strip() or str(self._config.lastNasFolder.value or "").strip()
             self._picker.lineEdit.setPlaceholderText(self.tr("未连接 NAS"))
             with QSignalBlocker(self._picker.lineEdit):
                 self._picker.setPath(lastNas)
 
-        hasCreds = bool(str(self._config.host.value or "").strip() and str(self._config.token.value or "").strip())
+        hasCreds = bool(getattr(self._client, "hasCredentials", False))
         statusText = str(getattr(self._client, "statusText", "") or "")
         row = _NasDisconnectedRow(
             statusText=statusText,
@@ -1039,6 +1141,8 @@ class NasDraftController(QObject):
         if self._picker is not None:
             with QSignalBlocker(self._picker.lineEdit):
                 self._picker.setPath(folder)
+        if self._cluster is not None:
+            self._cluster.updateServer(self._client.profileId, lastFolder=folder)
         cfg.set(self._config.lastNasFolder, folder)
         self._client.runAsync(
             self._client.setDraftOutputFolder(folder),
@@ -1187,6 +1291,15 @@ class NasDraftController(QObject):
 
     def _onPlaylistProbeRequested(self, url: str) -> None:
         self._client.runAsync(self._client.setDraft(url, "probe", "playlist"), owner=self)
+
+    def _onClusterConnectionChanged(self, serverId: str, connected: bool, status: str) -> None:
+        self._refreshServerCombo()
+        if serverId == getattr(self._client, "profileId", ""):
+            self._onConnectionChanged(connected, status)
+
+    def _onClusterDraftChanged(self, serverId: str, draftState: dict[str, Any]) -> None:
+        if serverId == getattr(self._client, "profileId", ""):
+            self._onDraftChanged(draftState)
 
     def _onConnectionChanged(self, connected: bool, _status: str) -> None:
         if self._mode != "nas":

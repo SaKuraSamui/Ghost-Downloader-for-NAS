@@ -35,7 +35,7 @@ DEFAULT_OUTPUT_DIR = REPO_ROOT / "dist"
 DEFAULT_STAGE_DIR = REPO_ROOT / "build" / "fpk_stage"
 DEFAULT_OFFLINE_RUNTIMES_DIR = REPO_ROOT / "build" / "offline_runtimes"
 WHEEL_CACHE_DIR = REPO_ROOT / "build" / "wheels_linux_py313"
-REQUIRED_LINUX_WHEELS = ["aiohttp"]
+REQUIREMENTS_NAS_FILE = REPO_ROOT / "requirements-nas.txt"
 OFFLINE_RUNTIME_SPECS: dict[str, tuple[str, ...]] = {
     "FFmpeg": ("ffmpeg", "ffprobe"),
     "kelpie": ("kelpie",),
@@ -278,8 +278,10 @@ def stage_runtime(stage_app_dir: Path, tools_dir: Path, runtime_source: str | No
         fail(f"运行时目录异常，缺少 {py_bin}")
 
     site_pkgs = target_runtime / "lib" / "python3.13" / "site-packages"
-    if site_pkgs.is_dir() and not (site_pkgs / "aiohttp").exists():
-        install_linux_wheels(site_pkgs, REQUIRED_LINUX_WHEELS)
+    if site_pkgs.is_dir():
+        missing_specs = find_missing_linux_specs(site_pkgs)
+        if missing_specs:
+            install_linux_wheels(site_pkgs, missing_specs)
 
     # 清理运行时无需且含大量跨目录软链接的目录（避免 Windows 反斜杠软链接导致 fnOS acl_get_file 10234 失败）
     for trim_rel in ("share/terminfo", "share/man"):
@@ -351,18 +353,49 @@ def verify_fpk_symlinks(fpk_path: Path) -> None:
         log("校验通过: app.tgz 零反斜杠软链接、零悬空软链接")
 
 
+def parse_requirements_nas() -> list[tuple[str, str]]:
+    """解析 requirements-nas.txt，返回 [(import_name, pip_spec_without_marker), ...]。"""
+    if not REQUIREMENTS_NAS_FILE.is_file():
+        fail(f"未找到单一事实来源依赖清单: {REQUIREMENTS_NAS_FILE}")
+    specs: list[tuple[str, str]] = []
+    for raw in REQUIREMENTS_NAS_FILE.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        spec = line.split(";", 1)[0].strip()
+        pkg_name = re.split(r"[<>=!~;\[\s]", spec, maxsplit=1)[0].strip().lower()
+        if pkg_name:
+            specs.append((pkg_name, spec))
+    return specs
+
+
+def find_missing_linux_specs(site_pkgs: Path) -> list[str]:
+    installed = {p.name.lower() for p in site_pkgs.iterdir()}
+    missing: list[str] = []
+    for pkg_name, spec in parse_requirements_nas():
+        if pkg_name not in installed:
+            missing.append(spec)
+    return missing
+
+
 def install_linux_wheels(site_pkgs: Path, packages: list[str]) -> None:
-    """下载（或复用缓存）Linux x86_64 manylinux_2_28 cp313 轮子并解压到内置 site-packages。"""
+    """下载（或复用缓存）requirements-nas.txt 中缺失的 Linux x86_64 manylinux_2_28 cp313 轮子并解压。"""
     WHEEL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cached_whls = sorted(WHEEL_CACHE_DIR.glob("*.whl"))
-    if not cached_whls:
-        log(f"下载 Linux x86_64 (cp313 / manylinux_2_28) 轮子: {', '.join(packages)} ...")
+    cached_prefixes = {w.name.split("-", 1)[0].lower() for w in cached_whls}
+    need_download = [
+        spec
+        for spec in packages
+        if re.split(r"[<>=!~;\[\s]", spec, maxsplit=1)[0].strip().lower() not in cached_prefixes
+    ]
+    if need_download:
+        log(f"按 {REQUIREMENTS_NAS_FILE.name} 下载 Linux x86_64 (cp313 / manylinux_2_28) 轮子: {', '.join(need_download)} ...")
         cmd = [
             sys.executable,
             "-m",
             "pip",
             "download",
-            *packages,
+            *need_download,
             "--dest",
             str(WHEEL_CACHE_DIR),
             "--platform",
@@ -390,13 +423,13 @@ def install_linux_wheels(site_pkgs: Path, packages: list[str]) -> None:
     for whl in cached_whls:
         with zipfile.ZipFile(whl, "r") as zf:
             for member in zf.infolist():
-                # 跳过 .data 目录以外的异常路径，常规 purelib/platlib 直接解压到 site-packages
                 if member.filename.startswith("/") or ".." in Path(member.filename).parts:
                     continue
                 zf.extract(member, path=site_pkgs)
 
-    if not (site_pkgs / "aiohttp").is_dir():
-        fail("轮子解压后仍未找到 aiohttp 目录，请检查 wheel 缓存。")
+    still_missing = find_missing_linux_specs(site_pkgs)
+    if still_missing:
+        fail(f"轮子解压后仍缺少依赖: {', '.join(still_missing)}，请检查 {REQUIREMENTS_NAS_FILE.name} 与 wheel 缓存。")
 
 
 def sha256_file(path: Path) -> str:

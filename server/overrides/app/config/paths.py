@@ -23,12 +23,28 @@ def getAccessibleRoots() -> tuple[Path, ...]:
 
 
 _DEFAULT_DATA_DIR = Path(__file__).resolve().parents[4] / ".dev_data"
-APP_DATA_DIR = Path(os.environ.get("TRIM_PKGVAR") or os.environ.get("GD_DATA_DIR") or _DEFAULT_DATA_DIR)
+_IS_DOCKER = (
+    (os.environ.get("GD_PLATFORM") or "").strip().lower() == "docker"
+    or (not os.environ.get("TRIM_PKGVAR") and not os.environ.get("TRIM_APPDEST") and Path("/.dockerenv").exists())
+)
+APP_DATA_DIR = Path(
+    os.environ.get("TRIM_PKGVAR")
+    or os.environ.get("GD_DATA_DIR")
+    or ("/config" if _IS_DOCKER else _DEFAULT_DATA_DIR)
+)
 USER_DATA_DIR = APP_DATA_DIR
 SHARE_ROOTS: tuple[Path, ...] = getAccessibleRoots()
+_DOCKER_ROOTS = tuple(
+    dict.fromkeys(
+        Path(part.strip())
+        for chunk in os.environ.get("GD_DOWNLOAD_ROOTS", "").split(",")
+        for part in chunk.split(os.pathsep)
+        if part.strip()
+    )
+)
 DOWNLOAD_DIR = (
     Path(os.environ["GD_DOWNLOAD_DIR"]) if os.environ.get("GD_DOWNLOAD_DIR")
-    else (SHARE_ROOTS[0] if SHARE_ROOTS else APP_DATA_DIR / "downloads")
+    else (_DOCKER_ROOTS[0] if _DOCKER_ROOTS else (Path("/downloads") if _IS_DOCKER else (SHARE_ROOTS[0] if SHARE_ROOTS else APP_DATA_DIR / "downloads")))
 )
 
 for _d in (APP_DATA_DIR, DOWNLOAD_DIR):

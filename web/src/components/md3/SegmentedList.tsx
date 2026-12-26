@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Switch } from "./Switch";
 import { Slider } from "./Slider";
+import { Select } from "./Select";
 import { Icon } from "./Icon";
 
 export interface SettingSectionProps { title?: string; description?: string; children: ReactNode }
@@ -113,11 +114,7 @@ export function SelectSettingRow({ value, options, onChange, ...meta }: RowMeta 
   return (
     <SettingRowBase
       {...meta}
-      trailing={
-        <select value={value} onChange={(e) => onChange(e.target.value)} className={INPUT_CLS}>
-          {options.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-        </select>
-      }
+      trailing={<Select size="sm" value={value} options={options} onChange={onChange} />}
     />
   );
 }

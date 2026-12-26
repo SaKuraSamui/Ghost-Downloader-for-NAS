@@ -1,0 +1,10 @@
+# Single source of truth for Ghost Downloader NAS headless Python dependencies.
+# Aligned with upstream Ghost-Downloader-3 pyproject.toml (zero PySide6/Qt).
+aiohttp>=3.14.2
+wreq>=0.12.0
+libtorrent>=2.1.1
+uvloop>=0.22.1; sys_platform != "win32"
+websockets>=14
+loguru>=0.7.3
+aioftp[socks]>=0.27.2
+certifi>=2026.11.20

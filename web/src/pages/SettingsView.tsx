@@ -33,6 +33,7 @@ const SECTION_MAP: Record<SectionId, ComponentType<{ activeAnchor: string | null
 };
 
 export function SettingsView({ onMobileSubPageChange }: { onMobileSubPageChange?: (isSubPage: boolean) => void } = {}) {
+  const platform = useAppStore((s) => s.platform);
   const language = useAppStore((s) => s.language);
   const [section, setSection] = useState<SectionId>("download");
   const [mobileSubPage, setMobileSubPage] = useState<SectionId | null>(null);
@@ -44,7 +45,14 @@ export function SettingsView({ onMobileSubPageChange }: { onMobileSubPageChange?
     return () => onMobileSubPageChange?.(false);
   }, [mobileSubPage, onMobileSubPageChange]);
 
-  const navItems = useMemo(() => NAV_CONFIG.map((item) => ({ ...item, label: translate(language, item.labelKey) })), [language]);
+  const navItems = useMemo(() => NAV_CONFIG.map((item) => {
+    const isDocker = platform === "docker";
+    const subtitle = item.id === "appearance" && isDocker ? "浅色 / 深色 / 跟随系统主题与界面语言" : item.subtitle;
+    const keywords = item.id === "service" && isDocker
+      ? item.keywords.map((k) => (k === "fnOS 功能包" ? "NAS 功能包" : k))
+      : item.keywords;
+    return { ...item, subtitle, keywords, label: translate(language, item.labelKey) };
+  }), [language, platform]);
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

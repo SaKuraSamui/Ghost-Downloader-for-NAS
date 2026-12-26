@@ -1,4 +1,5 @@
-import type { InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import type { ChangeEvent, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import { Select } from "./Select";
 
 function FieldWrap({ label, helperText, error, className = "", children }: {
   label?: string; helperText?: string; error?: boolean; className?: string; children: ReactNode;
@@ -43,12 +44,16 @@ export function TextArea({ label, helperText, error, className, ...rest }: TextA
 export interface SelectFieldProps extends SelectHTMLAttributes<HTMLSelectElement> {
   label?: string; options: Array<{ value: string; label: string }>;
 }
-export function SelectField({ label, options, className, ...rest }: SelectFieldProps) {
+export function SelectField({ label, options, className, value, onChange, disabled }: SelectFieldProps) {
   return (
     <FieldWrap label={label} className={className}>
-      <select className="h-11 w-full rounded-[12px] border border-[var(--md-sys-color-outline)] bg-[var(--md-sys-color-surface)] px-3 text-sm text-[var(--md-sys-color-on-surface)] focus:outline-none focus:border-[var(--md-sys-color-primary)] focus:ring-1 focus:ring-[var(--md-sys-color-primary)]" {...rest}>
-        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>
+      <Select
+        size="md"
+        value={String(value ?? "")}
+        options={options}
+        disabled={disabled}
+        onChange={(val) => onChange?.({ target: { value: val } } as ChangeEvent<HTMLSelectElement>)}
+      />
     </FieldWrap>
   );
 }

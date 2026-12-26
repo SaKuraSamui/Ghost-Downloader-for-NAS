@@ -37,6 +37,7 @@ async def test_peer_link_discover_pair_auth_ws_and_token_regen(tmp_path: Path) -
             disc = await resp.json()
             assert disc["service"] == "ghost-downloader-fnos"
             assert disc["protocolVersion"] == 1
+            assert disc["serverId"] == cfg.serverId.value and len(disc["serverId"]) == 12
             assert disc["hostname"] == socket.gethostname()
             assert disc["version"] == bridge.version
             assert disc["port"] == int(cfg.peerLinkPort.value)
@@ -251,15 +252,26 @@ async def test_peer_link_task_stream_and_player(tmp_path: Path) -> None:
         r_bad_range = await client.get("/api/tasks/ok-mp4/stream", headers={**auth, "Range": "bytes=999-1000"})
         assert r_bad_range.status == 416
 
-        # 6. HTML5 Player page
+        # 6. HTML5 Player page uses short-lived ?st= token (never leaks master peerLinkToken)
         r_player = await client.get(f"/api/tasks/ok-mp4/player?token={token}")
         assert r_player.status == 200
         assert "text/html" in r_player.headers["Content-Type"]
         html_text = await r_player.text()
         assert "<video" in html_text
-        assert f"./stream?token={token}" in html_text
+        assert "./stream?st=" in html_text
+        assert token not in html_text
         assert "demo video.mp4" in html_text
         assert "VLC / PotPlayer" in html_text
+
+        # 7. Short-lived single-task stream token works for target task and rejects other tasks
+        from server.platform_env import signStreamToken
+        st_ok = signStreamToken(token, "ok-mp4", ttl=300)
+        assert (await client.get(f"/api/tasks/ok-mp4/stream?st={st_ok}")).status == 200
+        assert (await client.get(f"/api/tasks/ok-mp4/player?st={st_ok}")).status == 200
+        st_other = signStreamToken(token, "other-task", ttl=300)
+        assert (await client.get(f"/api/tasks/ok-mp4/stream?st={st_other}")).status == 401
+        st_expired = signStreamToken(token, "ok-mp4", ttl=60, now=1000)
+        assert (await client.get(f"/api/tasks/ok-mp4/stream?st={st_expired}")).status == 401
 
 
 @pytest.mark.asyncio

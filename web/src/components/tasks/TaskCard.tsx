@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import { useState, type MouseEvent } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { bridge } from "../../bridge/client";
 import type { Category, TaskUiState } from "../../types/bridge";
@@ -7,6 +7,7 @@ import { translate } from "../../i18n";
 import { getPackUi } from "../../packs/registry";
 import { copyToClipboard } from "../../utils/clipboard";
 import { estimateRemaining, formatSizeProgress, formatSpeed, formatTimestamp } from "../../utils/format";
+import { Dialog } from "../md3/Dialog";
 import { Icon, type IconName } from "../md3/Icon";
 import { Button, IconButton } from "../md3/Button";
 import { WavyProgress } from "../md3/WavyProgress";
@@ -37,6 +38,7 @@ export function TaskCard({
   task, category, isCategoryEnabled, isSelecting, isSelected, onSelectClick, onOpenDetail, onRequestDelete, onRequestChecksum,
 }: TaskCardProps) {
   const { language, showSnackbar } = useAppStore();
+  const [playingVideo, setPlayingVideo] = useState(false);
   const packUi = getPackUi(task.packId);
   const run = (method: string, ...args: unknown[]) =>
     bridge.invoke(method, ...args).catch((e) => showSnackbar(e instanceof Error ? e.message : String(e)));
@@ -53,6 +55,7 @@ export function TaskCard({
   const isCompleted = task.status === "COMPLETED";
   const isActive = isRunning || isWaiting;
   const canDownloadLocal = isCompleted && task.hasOutputFile && !task.isOutputFolder && !task.isFileMissing;
+  const canStreamVideo = canDownloadLocal && /\.(mp4|mkv|webm|mov|m4v|ogv)$/i.test(task.name || "");
 
   const leadingStyle = isFailed
     ? "bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-error)]"
@@ -120,6 +123,7 @@ export function TaskCard({
   );
 
   const menuItems: Array<{ icon: IconName; label: string; onSelect: () => void; danger?: boolean; sep?: boolean }> = [
+    ...(canStreamVideo ? [{ icon: "play" as IconName, label: "在线播放", onSelect: () => setPlayingVideo(true) }] : []),
     { icon: "info", label: "查看详情", onSelect: onOpenDetail },
     { icon: "link", label: translate(language, "actionCopyUrl"), onSelect: () => copy(task.url) },
     { icon: "folder_open", label: translate(language, "actionCopyPath"), onSelect: () => copy(task.outputPath || task.outputFolder) },
@@ -180,7 +184,10 @@ export function TaskCard({
         {packExtraNode}
         {!isSelecting && (
           <div className="flex items-center justify-between gap-2 pt-1" onClick={(e) => e.stopPropagation()}>
-            <Button variant="tonal" size="md" icon={<Icon name={mainAction.icon} size={18} />} onClick={mainAction.run} className="min-h-[40px]">{mainAction.label}</Button>
+            <div className="flex items-center gap-2">
+              <Button variant="tonal" size="md" icon={<Icon name={mainAction.icon} size={18} />} onClick={mainAction.run} className="min-h-[40px]">{mainAction.label}</Button>
+              {canStreamVideo && <Button variant="outlined" size="md" icon={<Icon name="play" size={18} />} onClick={() => setPlayingVideo(true)} className="min-h-[40px]">在线播放</Button>}
+            </div>
             {moreMenu}
           </div>
         )}
@@ -201,6 +208,7 @@ export function TaskCard({
         {!isSelecting && (
           <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
             {(!isCompleted || task.canSeed || task.isSeeding) && <IconButton variant={isActive || task.isSeeding ? "filled" : "tonal"} label={mainAction.label} onClick={mainAction.run}><Icon name={mainAction.icon} size={20} /></IconButton>}
+            {canStreamVideo && <IconButton variant="tonal" label="在线播放" onClick={() => setPlayingVideo(true)}><Icon name="play" size={19} /></IconButton>}
             {canDownloadLocal && <IconButton label={translate(language, "actionDownloadFile")} onClick={downloadLocal}><Icon name="download" size={19} /></IconButton>}
             <IconButton label={translate(language, "actionCopyPath")} onClick={() => copy(task.outputPath || task.outputFolder)}><Icon name="folder_open" size={19} /></IconButton>
             <IconButton label={translate(language, "actionDelete")} onClick={onRequestDelete}><Icon name="delete" size={19} /></IconButton>
@@ -208,6 +216,22 @@ export function TaskCard({
           </div>
         )}
       </div>
+
+      {playingVideo && (
+        <div onClick={(e) => e.stopPropagation()}>
+          <Dialog open={playingVideo} onOpenChange={setPlayingVideo} title={task.name || "在线播放"} maxWidthClass="max-w-[920px]" mobileBottomSheet>
+            <div className="rounded-[16px] overflow-hidden bg-black aspect-video flex items-center justify-center">
+              <video
+                src={bridge.getTaskStreamUrl(task.id)}
+                controls
+                autoPlay
+                playsInline
+                className="w-full h-full max-h-[70vh] object-contain"
+              />
+            </div>
+          </Dialog>
+        </div>
+      )}
     </div>
   );
 }

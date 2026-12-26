@@ -23,6 +23,19 @@ from loguru import logger
 from server.bootstrap import VENDOR_ENGINE_DIR, setup_engine_paths
 from server.flow_hub import FlowHub
 from server.nas_fs import FsError, NasFilesystem, RootSpec
+from server.platform_env import (
+    DEFAULT_STREAM_TOKEN_TTL,
+    PlatformEnv,
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_SECONDS,
+    SessionAuth,
+    SlidingWindowLimiter,
+    extractClientIp,
+    getPlatformEnv,
+    isPrivateIp,
+    signStreamToken,
+    verifyStreamToken,
+)
 
 setup_engine_paths()
 
@@ -54,6 +67,10 @@ APP_GATEWAY_PREFIX = web.AppKey("gateway_prefix", str)
 APP_DEV_AUTH = web.AppKey("dev_auth", bool)
 APP_MAX_MEDIA_BYTES = web.AppKey("max_media_bytes", int)
 APP_HTTP_CLIENT = web.AppKey("http_client", ClientSession | None)
+APP_PLATFORM_ENV = web.AppKey("platform_env", PlatformEnv)
+APP_SESSION_AUTH = web.AppKey("session_auth", SessionAuth)
+APP_AUTH_LIMITER = web.AppKey("auth_limiter", SlidingWindowLimiter)
+APP_PAIR_LIMITER = web.AppKey("pair_limiter", SlidingWindowLimiter)
 
 
 def _ok(data: Any = None, status: int = 200) -> web.Response:
@@ -72,18 +89,148 @@ def _stripPrefix(path: str, prefix: str) -> str:
     return (path[len(prefix):] or "/") if prefix and (path == prefix or path.startswith(prefix + "/")) else path
 
 
+def _clientIp(request: web.Request) -> str:
+    return extractClientIp(request.remote, request.headers.get("X-Forwarded-For"))
+
+
+def _isHttpsRequest(request: web.Request) -> bool:
+    proto = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+    return request.scheme == "https" or proto == "https"
+
+
+def _hasValidPeerToken(request: web.Request) -> bool:
+    from app.config.cfg import cfg
+
+    expected = (cfg.peerLinkToken.value or "").strip()
+    provided = _extractPeerToken(request)
+    return bool(expected and provided and hmac.compare_digest(provided, expected))
+
+
+def _hasValidStreamToken(request: web.Request) -> bool:
+    st = request.query.get("st", "").strip()
+    if not st:
+        return False
+    taskId = request.match_info.get("task_id", "").strip()
+    if not taskId:
+        return False
+    from app.config.cfg import cfg
+
+    secret = (cfg.peerLinkToken.value or "").strip()
+    return verifyStreamToken(secret, taskId, st)
+
+
+def _isRequestAuthenticated(request: web.Request) -> bool:
+    if request.app[APP_DEV_AUTH]:
+        return True
+    env = request.app[APP_PLATFORM_ENV]
+    if env.platform == "fnos":
+        return bool(request.headers.get("X-Trim-Userid", "").strip())
+    if _hasValidPeerToken(request):
+        return True
+    auth = request.app[APP_SESSION_AUTH]
+    if not auth.enabled:
+        return True
+    return auth.verifyToken(request.cookies.get(SESSION_COOKIE_NAME, ""))
+
+
+def _isAuthRequired(request: web.Request) -> bool:
+    if request.app[APP_DEV_AUTH]:
+        return False
+    env = request.app[APP_PLATFORM_ENV]
+    return True if env.platform == "fnos" else request.app[APP_SESSION_AUTH].enabled
+
+
 @web.middleware
 async def auth_middleware(request: web.Request, handler):
-    if not request.app[APP_DEV_AUTH]:
-        rel = _stripPrefix(request.path, request.app[APP_GATEWAY_PREFIX])
-        if rel != "/api/health" and (rel.startswith("/api/") or rel == "/bridge") and not request.headers.get("X-Trim-Userid", "").strip():
-            return _err("UNAUTHORIZED", "缺少 fnOS 登录态头 X-Trim-Userid", status=401)
+    rel = _stripPrefix(request.path, request.app[APP_GATEWAY_PREFIX])
+    if rel in {"/api/health", "/discover", "/api/peer/pair"} or rel.startswith("/api/auth/"):
+        return await handler(request)
+    if rel.startswith("/api/") or rel == "/bridge":
+        if _hasValidStreamToken(request):
+            return await handler(request)
+        env = request.app[APP_PLATFORM_ENV]
+        ip = _clientIp(request)
+        limiter = request.app[APP_AUTH_LIMITER]
+        providedPeerTok = _extractPeerToken(request)
+        if env.platform == "docker" and providedPeerTok:
+            if limiter.isBlocked(ip):
+                return _err("TOO_MANY_REQUESTS", "鉴权失败次数过多，请 5 分钟后再试", status=429)
+            if _hasValidPeerToken(request):
+                limiter.reset(ip)
+                return await handler(request)
+            if limiter.recordFailure(ip):
+                return _err("TOO_MANY_REQUESTS", "鉴权失败次数过多，请 5 分钟后再试", status=429)
+            return _err("UNAUTHORIZED", "Peer Link Token 无效", status=401)
+        if not _isRequestAuthenticated(request):
+            msg = "缺少 fnOS 登录态头 X-Trim-Userid" if env.platform == "fnos" else "请先登录"
+            return _err("UNAUTHORIZED", msg, status=401)
     return await handler(request)
 
 
 async def handle_health(request: web.Request) -> web.Response:
     b = request.app[APP_BRIDGE]
-    return _ok({"status": "ok", "version": getattr(b, "version", "0.0.0"), "engineReady": bool(getattr(b, "isReady", False)), "gatewayPrefix": request.app[APP_GATEWAY_PREFIX]})
+    env = request.app[APP_PLATFORM_ENV]
+    return _ok({
+        "status": "ok",
+        "version": getattr(b, "version", "0.0.0"),
+        "engineReady": bool(getattr(b, "isReady", False)),
+        "gatewayPrefix": request.app[APP_GATEWAY_PREFIX],
+        "platform": env.platform,
+        "uiMode": env.uiMode,
+        "authRequired": _isAuthRequired(request),
+        "authenticated": _isRequestAuthenticated(request),
+    })
+
+
+async def handle_auth_status(request: web.Request) -> web.Response:
+    env = request.app[APP_PLATFORM_ENV]
+    authed = _isRequestAuthenticated(request)
+    return _ok({
+        "platform": env.platform,
+        "authRequired": _isAuthRequired(request),
+        "authenticated": authed,
+        "username": env.username if (authed and env.platform == "docker") else "",
+    })
+
+
+async def handle_auth_login(request: web.Request) -> web.Response:
+    auth = request.app[APP_SESSION_AUTH]
+    if not auth.enabled:
+        return _ok({"authenticated": True, "username": auth.username})
+    ip = _clientIp(request)
+    limiter = request.app[APP_AUTH_LIMITER]
+    if limiter.isBlocked(ip):
+        return _err("TOO_MANY_REQUESTS", "登录失败次数过多，请 5 分钟后再试", status=429)
+    try:
+        body = await request.json()
+    except Exception:
+        return _err("INVALID_JSON", "请求体必须是合法 JSON", status=400)
+    if not isinstance(body, dict):
+        return _err("INVALID_ARGS", "请求体必须是 JSON 对象", status=400)
+    username = str(body.get("username") if body.get("username") is not None else auth.username).strip()
+    password = str(body.get("password") or "")
+    if not auth.verifyCredentials(username, password):
+        if limiter.recordFailure(ip):
+            return _err("TOO_MANY_REQUESTS", "登录失败次数过多，请 5 分钟后再试", status=429)
+        return _err("INVALID_CREDENTIALS", "用户名或密码错误", status=401)
+    limiter.reset(ip)
+    resp = _ok({"authenticated": True, "username": auth.username})
+    resp.set_cookie(
+        SESSION_COOKIE_NAME,
+        auth.issueToken(),
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        secure=_isHttpsRequest(request),
+        samesite="Lax",
+        path="/",
+    )
+    return resp
+
+
+async def handle_auth_logout(request: web.Request) -> web.Response:
+    resp = _ok({"authenticated": False})
+    resp.del_cookie(SESSION_COOKIE_NAME, path="/")
+    return resp
 
 
 async def handle_bridge_rpc(request: web.Request) -> web.Response:
@@ -110,9 +257,12 @@ async def handle_ws(request: web.Request, *, peerClientName: str | None = None) 
     hub, bridge = request.app[APP_FLOW_HUB], request.app[APP_BRIDGE]
     ws = web.WebSocketResponse(heartbeat=25.0, autoping=True)
     await ws.prepare(request)
+    effectivePeerName = peerClientName
+    if effectivePeerName is None and request.app[APP_PLATFORM_ENV].platform == "docker" and _hasValidPeerToken(request):
+        effectivePeerName = request.query.get("clientName", "").strip() or "Ghost Downloader PC"
     peerId = (
-        bridge.registerPeer(peerClientName, request.remote or "", ws)
-        if peerClientName is not None and bridge is not None and hasattr(bridge, "registerPeer")
+        bridge.registerPeer(effectivePeerName, _clientIp(request), ws)
+        if effectivePeerName is not None and bridge is not None and hasattr(bridge, "registerPeer")
         else None
     )
     await hub.register(ws, replay=True)
@@ -345,7 +495,25 @@ async def handle_static(request: web.Request) -> web.StreamResponse:
     return resp
 
 
-def build_default_nas_fs() -> NasFilesystem:
+def build_default_nas_fs(platformEnv: PlatformEnv | None = None) -> NasFilesystem:
+    env = platformEnv or getPlatformEnv()
+    if env.platform == "docker":
+        roots = list(env.downloadRoots) or [Path("/downloads")]
+        specs = []
+        for idx, p in enumerate(roots):
+            if idx == 0:
+                try:
+                    p.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    pass
+            specs.append(RootSpec(path=p, source="mount"))
+        fs = NasFilesystem(roots=specs, defaultFolder=specs[0].path)
+        # Prefer first writable mount root as default when specs[0] is read-only (:ro)
+        writableRoot = next((r["path"] for r in fs.listRoots()["roots"] if r["writable"]), None)
+        if writableRoot and Path(writableRoot) != fs.defaultFolder:
+            return NasFilesystem(roots=specs, defaultFolder=Path(writableRoot))
+        return fs
+
     from app.config.paths import DOWNLOAD_DIR, getAuthorizedRoots, getShareRoots
     shareRoots = list(getShareRoots())
     specs = []
@@ -357,10 +525,15 @@ def build_default_nas_fs() -> NasFilesystem:
     return NasFilesystem(roots=specs, defaultFolder=shareRoots[0] if shareRoots else DOWNLOAD_DIR)
 
 
-def create_app(*, bridge: Any | None = None, flowHub: FlowHub | None = None, nasFs: NasFilesystem | None = None, staticDir: Path | None = None, gatewayPrefix: str = "", devAuth: bool = False, startEngine: bool = True) -> web.Application:
+def create_app(*, bridge: Any | None = None, flowHub: FlowHub | None = None, nasFs: NasFilesystem | None = None, staticDir: Path | None = None, gatewayPrefix: str = "", devAuth: bool = False, startEngine: bool = True, platformEnv: PlatformEnv | None = None) -> web.Application:
     app = web.Application(middlewares=[auth_middleware])
+    env = platformEnv or getPlatformEnv()
     hub, prefix = flowHub or FlowHub(), _normalizePrefix(gatewayPrefix)
-    app[APP_FLOW_HUB], app[APP_BRIDGE], app[APP_NAS_FS] = hub, bridge, nasFs or build_default_nas_fs()
+    app[APP_PLATFORM_ENV] = env
+    app[APP_SESSION_AUTH] = SessionAuth(env.username, env.password if env.platform == "docker" else "")
+    app[APP_AUTH_LIMITER] = SlidingWindowLimiter(maxAttempts=10, windowSeconds=300.0, lockSeconds=300.0)
+    app[APP_PAIR_LIMITER] = SlidingWindowLimiter(maxAttempts=3, windowSeconds=60.0)
+    app[APP_FLOW_HUB], app[APP_BRIDGE], app[APP_NAS_FS] = hub, bridge, nasFs or build_default_nas_fs(env)
     app[APP_STATIC_DIR] = staticDir.resolve() if staticDir else None
     app[APP_GATEWAY_PREFIX], app[APP_DEV_AUTH], app[APP_MAX_MEDIA_BYTES] = prefix, devAuth, MAX_MEDIA_BYTES
     app[APP_HTTP_CLIENT] = None
@@ -389,10 +562,26 @@ def create_app(*, bridge: Any | None = None, flowHub: FlowHub | None = None, nas
 
     for p in ([""] if not prefix else ["", prefix]):
         for method, route, handler in (
-            ("GET", f"{p}/api/health", handle_health), ("POST", f"{p}/api/bridge/{{name}}", handle_bridge_rpc),
+            ("GET", f"{p}/api/health", handle_health),
+            ("GET", f"{p}/api/auth/status", handle_auth_status),
+            ("POST", f"{p}/api/auth/login", handle_auth_login),
+            ("POST", f"{p}/api/auth/logout", handle_auth_logout),
+            ("POST", f"{p}/api/bridge/{{name}}", handle_bridge_rpc),
             ("GET", f"{p}/bridge", handle_ws), ("GET", f"{p}/api/fs/roots", handle_fs_roots),
             ("GET", f"{p}/api/fs/list", handle_fs_list), ("POST", f"{p}/api/fs/mkdir", handle_fs_mkdir),
             ("GET", f"{p}/api/fs/download", handle_fs_download), ("GET", f"{p}/api/media/{{token}}", handle_media_proxy),
+            ("GET", f"{p}/api/tasks/{{task_id}}/stream", handle_task_stream),
+            ("HEAD", f"{p}/api/tasks/{{task_id}}/stream", handle_task_stream),
+            *(
+                (
+                    ("GET", f"{p}/discover", handle_peer_discover),
+                    ("OPTIONS", f"{p}/discover", handle_peer_discover),
+                    ("POST", f"{p}/api/peer/pair", handle_peer_pair),
+                    ("GET", f"{p}/api/tasks/{{task_id}}/player", handle_task_player),
+                )
+                if env.platform == "docker"
+                else ()
+            ),
         ):
             app.router.add_route(method, route, handler)
     for route in (*( (prefix, f"{prefix}/", f"{prefix}/{{tail:.*}}") if prefix else () ), "/", "/{tail:.*}"):
@@ -411,16 +600,24 @@ def _extractPeerToken(request: web.Request) -> str:
 async def peer_auth_middleware(request: web.Request, handler):
     if request.path in {"/discover", "/api/peer/pair"}:
         return await handler(request)
-    from app.config.cfg import cfg
-    expected = (cfg.peerLinkToken.value or "").strip()
-    provided = _extractPeerToken(request)
-    if not expected or not provided or not hmac.compare_digest(provided, expected):
+    if _hasValidStreamToken(request):
+        return await handler(request)
+    ip = _clientIp(request)
+    limiter = request.app[APP_AUTH_LIMITER]
+    if limiter.isBlocked(ip):
+        return _err("TOO_MANY_REQUESTS", "鉴权失败次数过多，请 5 分钟后再试", status=429)
+    if not _hasValidPeerToken(request):
+        if limiter.recordFailure(ip):
+            return _err("TOO_MANY_REQUESTS", "鉴权失败次数过多，请 5 分钟后再试", status=429)
         return _err("UNAUTHORIZED", "Peer Link Token 无效或缺失", status=401)
+    limiter.reset(ip)
     return await handler(request)
 
 
 async def handle_peer_discover(request: web.Request) -> web.Response:
     from app.config.cfg import cfg
+    if not cfg.isDiscoverEnabled.value:
+        return _err("DISCOVER_DISABLED", "局域网发现已禁用", status=404)
     bridge = request.app[APP_BRIDGE]
     headers = {
         "Access-Control-Allow-Origin": "*",
@@ -429,8 +626,11 @@ async def handle_peer_discover(request: web.Request) -> web.Response:
     }
     if request.method == "OPTIONS":
         return web.Response(status=200, headers=headers)
+    env = request.app[APP_PLATFORM_ENV]
     return web.json_response({
         "service": "ghost-downloader-fnos",
+        "platform": env.platform,
+        "serverId": str(cfg.serverId.value or ""),
         "protocolVersion": 1,
         "hostname": socket.gethostname(),
         "version": getattr(bridge, "version", "0.0.0"),
@@ -440,9 +640,15 @@ async def handle_peer_discover(request: web.Request) -> web.Response:
 
 
 async def handle_peer_pair(request: web.Request) -> web.Response:
+    from app.config.cfg import cfg
     bridge = request.app[APP_BRIDGE]
     if bridge is None or not hasattr(bridge, "requestPeerPair"):
         return _err("ENGINE_UNAVAILABLE", "Engine 未初始化", status=503)
+    ip = _clientIp(request)
+    if not cfg.allowRemotePairing.value and not isPrivateIp(ip):
+        return _err("REMOTE_PAIR_DISABLED", "已禁用非局域网远程配对，请手动复制 Token", status=403)
+    if not request.app[APP_PAIR_LIMITER].allow(ip):
+        return _err("TOO_MANY_REQUESTS", "配对请求过于频繁，请稍后再试", status=429)
     try:
         body = await request.json()
     except Exception:
@@ -451,7 +657,7 @@ async def handle_peer_pair(request: web.Request) -> web.Response:
         return _err("INVALID_ARGS", "请求体必须是 JSON 对象", status=400)
     clientName = str(body.get("clientName") or "Ghost Downloader PC")
     version = str(body.get("version") or "")
-    res = await bridge.requestPeerPair(clientName, version, request.remote or "")
+    res = await bridge.requestPeerPair(clientName, version, ip)
     return web.json_response(res)
 
 
@@ -513,11 +719,12 @@ async def handle_task_stream(request: web.Request) -> web.StreamResponse:
     return await _streamLocalFile(request, filePath, disposition="inline")
 
 
-def _renderPlayerHtml(title: str, streamRelUrl: str, sizeText: str, mimeType: str) -> str:
+def _renderPlayerHtml(title: str, streamRelUrl: str, sizeText: str, mimeType: str, *, platform: str = "fnos") -> str:
     safeTitle = html.escape(title)
     safeUrl = html.escape(streamRelUrl, quote=True)
     safeSize = html.escape(sizeText)
     safeMime = html.escape(mimeType)
+    sourceLabel = "Docker NAS (Ghost Downloader)" if platform == "docker" else "飞牛 NAS (Ghost Downloader)"
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -550,7 +757,7 @@ def _renderPlayerHtml(title: str, streamRelUrl: str, sizeText: str, mimeType: st
     <div class="header">
       <div class="title-box">
         <h1 class="title">{safeTitle}</h1>
-        <div class="meta"><span>大小：{safeSize}</span><span>格式：{safeMime}</span><span>来源：飞牛 NAS (Ghost Downloader)</span></div>
+        <div class="meta"><span>大小：{safeSize}</span><span>格式：{safeMime}</span><span>来源：{sourceLabel}</span></div>
       </div>
       <div class="actions">
         <button class="btn primary" id="copyBtn" type="button">复制直链 (VLC / PotPlayer)</button>
@@ -601,6 +808,7 @@ def _renderPlayerHtml(title: str, streamRelUrl: str, sizeText: str, mimeType: st
 
 
 async def handle_task_player(request: web.Request) -> web.Response:
+    from app.config.cfg import cfg
     res = await _resolveCompletedTaskFile(request)
     if isinstance(res, web.Response):
         return res
@@ -609,9 +817,16 @@ async def handle_task_player(request: web.Request) -> web.Response:
         fileSize = (await asyncio.to_thread(filePath.stat)).st_size
     except FileNotFoundError:
         return _err("PATH_NOT_FOUND", "文件不存在或已被移除", status=404)
-    token = _extractPeerToken(request)
-    streamRelUrl = f"./stream?token={quote(token, safe='')}"
-    body = _renderPlayerHtml(filePath.name, streamRelUrl, _formatByteSize(fileSize), _guessMediaMime(filePath))
+    taskId = request.match_info.get("task_id", "").strip()
+    secret = (cfg.peerLinkToken.value or "").strip()
+    if secret and taskId:
+        st = signStreamToken(secret, taskId, ttl=DEFAULT_STREAM_TOKEN_TTL)
+        streamRelUrl = f"./stream?st={quote(st, safe='')}"
+    else:
+        token = _extractPeerToken(request)
+        streamRelUrl = f"./stream?token={quote(token, safe='')}" if token else "./stream"
+    platform = request.app[APP_PLATFORM_ENV].platform
+    body = _renderPlayerHtml(filePath.name, streamRelUrl, _formatByteSize(fileSize), _guessMediaMime(filePath), platform=platform)
     return web.Response(
         text=body,
         status=200,
@@ -627,8 +842,12 @@ def create_peer_app(
     flowHub: FlowHub,
     nasFs: NasFilesystem,
     httpClient: ClientSession | None = None,
+    platformEnv: PlatformEnv | None = None,
 ) -> web.Application:
     app = web.Application(middlewares=[peer_auth_middleware])
+    app[APP_PLATFORM_ENV] = platformEnv or getPlatformEnv()
+    app[APP_AUTH_LIMITER] = SlidingWindowLimiter(maxAttempts=10, windowSeconds=300.0, lockSeconds=300.0)
+    app[APP_PAIR_LIMITER] = SlidingWindowLimiter(maxAttempts=3, windowSeconds=60.0)
     app[APP_FLOW_HUB], app[APP_BRIDGE], app[APP_NAS_FS] = flowHub, bridge, nasFs
     app[APP_STATIC_DIR], app[APP_GATEWAY_PREFIX], app[APP_DEV_AUTH] = None, "", True
     app[APP_MAX_MEDIA_BYTES], app[APP_HTTP_CLIENT] = MAX_MEDIA_BYTES, httpClient
@@ -684,6 +903,7 @@ class _PeerLinkManager:
                 flowHub=self._mainApp[APP_FLOW_HUB],
                 nasFs=self._mainApp[APP_NAS_FS],
                 httpClient=self._mainApp[APP_HTTP_CLIENT],
+                platformEnv=self._mainApp[APP_PLATFORM_ENV],
             )
             runner = web.AppRunner(peerApp, access_log=None)
             await runner.setup()
@@ -743,10 +963,17 @@ async def _serve(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Ghost Downloader fnOS Backend Server")
+    env = getPlatformEnv()
+    if env.bundledRuntimesDir and env.bundledRuntimesDir.is_dir():
+        curPath = os.environ.get("PATH", "")
+        bundled = str(env.bundledRuntimesDir)
+        if bundled not in curPath.split(os.pathsep):
+            os.environ["PATH"] = f"{bundled}{os.pathsep}{curPath}" if curPath else bundled
+
+    parser = argparse.ArgumentParser(description="Ghost Downloader NAS Backend Server (fnOS / Docker)")
     parser.add_argument("--unix-socket", default=os.environ.get("GD_UNIX_SOCKET", ""))
-    parser.add_argument("--host", default=os.environ.get("GD_HOST", "127.0.0.1"))
-    parser.add_argument("--port", type=int, default=int(os.environ.get("GD_PORT", "14380")))
+    parser.add_argument("--host", default=env.webHost)
+    parser.add_argument("--port", type=int, default=env.webPort)
     parser.add_argument("--gateway-prefix", default=os.environ.get("GATEWAY_PREFIX", ""))
     parser.add_argument("--static-dir", default=os.environ.get("GD_STATIC_DIR", ""))
     parser.add_argument("--dev-auth", action="store_true", default=os.environ.get("GD_DEV_AUTH", "").lower() in {"1", "true", "yes"})

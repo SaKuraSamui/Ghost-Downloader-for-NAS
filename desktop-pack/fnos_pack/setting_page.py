@@ -4,6 +4,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QSignalBlocker, QSize, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QListWidgetItem,
@@ -30,7 +31,6 @@ from qfluentwidgets import (
     SpinBox,
     SubtitleLabel,
     SwitchButton,
-    SwitchSettingCard,
     ToolButton,
     ToolTipFilter,
 )
@@ -146,6 +146,10 @@ def _friendlyFieldTitle(key: str) -> str:
     return words[:1].upper() + words[1:] if words else key
 
 
+def _platformLabel(platform: Any) -> str:
+    return "Docker NAS" if str(platform or "").strip().lower() == "docker" else "飞牛 fnOS"
+
+
 def _runtimeIcon(runtime: dict[str, Any]) -> FluentIcon:
     iconName = str(runtime.get("icon") or "").strip().upper()
     if iconName and hasattr(FluentIcon, iconName):
@@ -183,7 +187,7 @@ class NasFolderDialog(MessageBoxBase):
         self.rootCombo = ComboBox(self)
         self.upButton = ToolButton(FluentIcon.UP, self)
         self.refreshButton = ToolButton(FluentIcon.SYNC, self)
-        self.spinner = IndeterminateProgressRing(self)
+        self.spinner = IndeterminateProgressRing(self, start=False)
         self.pathLabel = CaptionLabel(self._currentPath or self.tr("正在加载..."), self)
         self.dirList = ListWidget(self)
         self.statusLabel = CaptionLabel("", self)
@@ -205,8 +209,9 @@ class NasFolderDialog(MessageBoxBase):
         self.refreshButton.setToolTip(self.tr("刷新"))
         self.refreshButton.installEventFilter(ToolTipFilter(self.refreshButton))
 
-        self.spinner.setFixedSize(20, 20)
+        self.spinner.setFixedSize(18, 18)
         self.spinner.setStrokeWidth(2)
+        self.spinner.setCustomBackgroundColor(QColor(0, 0, 0, 28), QColor(255, 255, 255, 36))
         self.spinner.hide()
 
         self.dirList.setMinimumHeight(260)
@@ -241,7 +246,12 @@ class NasFolderDialog(MessageBoxBase):
         return self._currentPath
 
     def _setLoading(self, loading: bool) -> None:
-        self.spinner.setVisible(loading)
+        if loading:
+            self.spinner.start()
+            self.spinner.show()
+        else:
+            self.spinner.stop()
+            self.spinner.hide()
         self.refreshButton.setEnabled(not loading)
         self.rootCombo.setEnabled(not loading)
 
@@ -487,7 +497,7 @@ class NasSettingPage(QWidget):
     def __init__(self, pack: Any, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._pack = pack
-        self._client = pack.client
+        self._cluster = getattr(pack, "cluster", None)
         self._config = pack.config
         self._runner = pack.services.coroutineRunner if getattr(pack, "services", None) is not None else None
         self._deviceCards: list[SettingCard] = []
@@ -517,9 +527,32 @@ class NasSettingPage(QWidget):
         self._initLayout()
         self._bind()
 
+        self._refreshServerSelector()
         self._syncFromConfig()
         self._refreshConnectionBanner(self._client.isConnected, self._client.statusText)
         self.groupNav.refresh()
+
+    @property
+    def _client(self):
+        if self._cluster is not None:
+            return self._cluster.activeClient
+        return self._pack.client
+
+    def _activeProfile(self):
+        if self._cluster is not None:
+            return self._cluster.profileById(self._cluster.activeServerId)
+        return getattr(self._client, "profile", None)
+
+    def _activeServerId(self) -> str:
+        if self._cluster is not None:
+            return str(self._cluster.activeServerId or "")
+        return str(getattr(self._client, "profileId", "") or "")
+
+    def _isSyncPcSettingsEnabled(self) -> bool:
+        prof = self._activeProfile()
+        if prof is not None:
+            return bool(getattr(prof, "syncPcSettings", True))
+        return bool(self._config.syncPcSettings.value)
 
     def addSettingGroup(self, group: CollapsibleSettingCardGroup) -> None:
         self.vBoxLayout.insertWidget(self.vBoxLayout.count() - 1, group)
@@ -541,11 +574,37 @@ class NasSettingPage(QWidget):
         )
         self.connectionGroup._setCollapsed(False, animate=False)
 
+        # Multi-server selector card at the top of Connection group
+        self.serverSelectCard = SettingCard(
+            FluentIcon.CLOUD,
+            self.tr("当前管理服务器"),
+            self.tr("支持同时连接并管理多台飞牛 fnOS / Docker NAS"),
+            self.connectionGroup,
+        )
+        self._serverActionsWidget = QWidget(self.serverSelectCard)
+        serverActionsLayout = QHBoxLayout(self._serverActionsWidget)
+        serverActionsLayout.setContentsMargins(0, 0, 0, 0)
+        serverActionsLayout.setSpacing(8)
+
+        self.serverCombo = ComboBox(self._serverActionsWidget)
+        self.serverCombo.setMinimumWidth(190)
+        self.addServerBtn = ToolButton(FluentIcon.ADD, self._serverActionsWidget)
+        self.addServerBtn.setToolTip(self.tr("添加服务器"))
+        self.addServerBtn.installEventFilter(ToolTipFilter(self.addServerBtn))
+        self.deleteServerBtn = ToolButton(FluentIcon.DELETE, self._serverActionsWidget)
+        self.deleteServerBtn.setToolTip(self.tr("删除当前服务器"))
+        self.deleteServerBtn.installEventFilter(ToolTipFilter(self.deleteServerBtn))
+
+        serverActionsLayout.addWidget(self.serverCombo, 0, Qt.AlignmentFlag.AlignVCenter)
+        serverActionsLayout.addWidget(self.addServerBtn, 0, Qt.AlignmentFlag.AlignVCenter)
+        serverActionsLayout.addWidget(self.deleteServerBtn, 0, Qt.AlignmentFlag.AlignVCenter)
+        addCardWidget(self.serverSelectCard, self._serverActionsWidget)
+
         # Status & Connect / Pair card (native PrimaryPushSettingCard inside group)
         self.statusCard = PrimaryPushSettingCard(
             self.tr("立即连接"),
             FluentIcon.CLOUD,
-            self.tr("未连接到飞牛 NAS"),
+            self.tr("未连接到 NAS"),
             self.tr("配置 NAS 地址并完成配对后即可同步与远程下载"),
             self.connectionGroup,
         )
@@ -553,50 +612,62 @@ class NasSettingPage(QWidget):
         self.pairButton = PushButton(FluentIcon.FINGERPRINT, self.tr("一键配对"), self.statusCard)
         addCardWidget(self.statusCard, self.pairButton, before=self.statusCard.button, spacing=8)
 
-        # LAN scan card
-        self.scanCard = PushSettingCard(
-            self.tr("扫描局域网"),
+        # Multi-network discovery card (LAN / Tailscale / EasyTier)
+        self.scanCard = SettingCard(
             FluentIcon.SEARCH,
-            self.tr("发现局域网中的飞牛 NAS"),
-            self.tr("自动扫描当前局域网内开启 PC 互联的 Ghost Downloader 服务端"),
+            self.tr("发现网络中的 NAS"),
+            self.tr("自动扫描局域网、Tailscale 与 EasyTier 中开启 PC 互联的飞牛 fnOS / Docker NAS"),
             self.connectionGroup,
         )
-        self.scanSpinner = IndeterminateProgressRing(self.scanCard)
-        self.scanSpinner.setFixedSize(20, 20)
-        self.scanSpinner.setStrokeWidth(2)
-        self.scanSpinner.hide()
-        addCardWidget(self.scanCard, self.scanSpinner, before=self.scanCard.button, spacing=8)
+        self._scanActionsWidget = QWidget(self.scanCard)
+        scanActionsLayout = QHBoxLayout(self._scanActionsWidget)
+        scanActionsLayout.setContentsMargins(0, 0, 0, 0)
+        scanActionsLayout.setSpacing(8)
 
-        # Host
+        self.scanSpinner = IndeterminateProgressRing(self._scanActionsWidget, start=False)
+        self.scanSpinner.setFixedSize(18, 18)
+        self.scanSpinner.setStrokeWidth(2)
+        self.scanSpinner.setCustomBackgroundColor(QColor(0, 0, 0, 28), QColor(255, 255, 255, 36))
+        self.scanSpinner.hide()
+
+        self.scanButton = PushButton(self.tr("扫描网络"), self._scanActionsWidget)
+        self.scanCard.button = self.scanButton
+
+        scanActionsLayout.addWidget(self.scanSpinner, 0, Qt.AlignmentFlag.AlignVCenter)
+        scanActionsLayout.addWidget(self.scanButton, 0, Qt.AlignmentFlag.AlignVCenter)
+        addCardWidget(self.scanCard, self._scanActionsWidget)
+
+        # Server display name
+        self.nameCard = SettingCard(
+            FluentIcon.EDIT,
+            self.tr("服务器名称"),
+            self.tr("用于在多服务器切换与下载任务列表中标识此 NAS"),
+            self.connectionGroup,
+        )
+        self.nameEdit = LineEdit(self.nameCard)
+        self.nameEdit.setMinimumWidth(220)
+        self.nameEdit.setClearButtonEnabled(True)
+        self.nameEdit.setPlaceholderText(self.tr("例如：客厅 fnOS / 群晖 Docker"))
+        addCardWidget(self.nameCard, self.nameEdit)
+
+        # Full URL / Host (supports http/https, port, subpath, IPv6, or bare IP)
         self.hostCard = SettingCard(
             FluentIcon.GLOBE,
-            self.tr("NAS 地址"),
-            self.tr("局域网 IP 或主机名（例如 192.168.1.100）"),
+            self.tr("服务器地址 (URL)"),
+            self.tr("支持完整 URL（https://nas.example.com/gd、http://100.64.0.2:8080）或局域网 IP"),
             self.connectionGroup,
         )
         self.hostEdit = LineEdit(self.hostCard)
-        self.hostEdit.setMinimumWidth(220)
+        self.hostEdit.setMinimumWidth(280)
         self.hostEdit.setClearButtonEnabled(True)
-        self.hostEdit.setPlaceholderText("192.168.1.100")
+        self.hostEdit.setPlaceholderText("http://192.168.1.100:14371")
         addCardWidget(self.hostCard, self.hostEdit)
-
-        # Port
-        self.portCard = SettingCard(
-            FluentIcon.COMMAND_PROMPT,
-            self.tr("互联端口"),
-            self.tr("飞牛 NAS Peer Link 服务端口，默认 14371"),
-            self.connectionGroup,
-        )
-        self.portSpin = SpinBox(self.portCard)
-        self.portSpin.setRange(1, 65535)
-        self.portSpin.setMinimumWidth(160)
-        addCardWidget(self.portCard, self.portSpin)
 
         # Token
         self.tokenCard = SettingCard(
             FluentIcon.FINGERPRINT,
             self.tr("配对 Token"),
-            self.tr("可在飞牛 WebUI 设置页复制，或点击上方「一键配对」自动获取"),
+            self.tr("可在 NAS WebUI 设置页复制，或点击上方「一键配对」自动获取"),
             self.connectionGroup,
         )
         self.tokenEdit = PasswordLineEdit(self.tokenCard)
@@ -605,16 +676,40 @@ class NasSettingPage(QWidget):
         self.tokenEdit.setPlaceholderText(self.tr("输入或自动配对获取 Token"))
         addCardWidget(self.tokenCard, self.tokenEdit)
 
-        # Auto connect
-        self.autoConnectCard = SwitchSettingCard(
-            FluentIcon.SYNC,
-            self.tr("启动时自动连接 NAS"),
-            self.tr("桌面端启动后自动连接已配置的飞牛 NAS 并同步下载任务"),
-            self._config.autoConnect,
+        # Allow self-signed HTTPS certificate
+        self.insecureTlsCard = SettingCard(
+            FluentIcon.DEVELOPER_TOOLS,
+            self.tr("允许自签 HTTPS 证书"),
+            self.tr("仅在使用自签名 HTTPS 反向代理证书时开启"),
             self.connectionGroup,
         )
+        self.insecureTlsSwitch = SwitchButton(self.insecureTlsCard)
+        addCardWidget(self.insecureTlsCard, self.insecureTlsSwitch)
 
-        # Default target (PC / NAS)
+        # Optional SOCKS5 proxy (e.g. EasyTier --no-tun --socks5)
+        self.socks5Card = SettingCard(
+            FluentIcon.COMMAND_PROMPT,
+            self.tr("SOCKS5 代理"),
+            self.tr("可选，用于 EasyTier --no-tun 等代理转发（如 127.0.0.1:1080）"),
+            self.connectionGroup,
+        )
+        self.socks5Edit = LineEdit(self.socks5Card)
+        self.socks5Edit.setMinimumWidth(220)
+        self.socks5Edit.setClearButtonEnabled(True)
+        self.socks5Edit.setPlaceholderText(self.tr("留空表示直连"))
+        addCardWidget(self.socks5Card, self.socks5Edit)
+
+        # Per-server Auto connect
+        self.autoConnectCard = SettingCard(
+            FluentIcon.SYNC,
+            self.tr("启动时自动连接此 NAS"),
+            self.tr("桌面端启动后自动连接当前服务器并同步下载任务"),
+            self.connectionGroup,
+        )
+        self.autoConnectSwitch = SwitchButton(self.autoConnectCard)
+        addCardWidget(self.autoConnectCard, self.autoConnectSwitch)
+
+        # Global Default target (PC / any configured NAS)
         self.defaultTargetCard = SettingCard(
             FluentIcon.DOWNLOAD,
             self.tr("默认下载目标"),
@@ -622,17 +717,18 @@ class NasSettingPage(QWidget):
             self.connectionGroup,
         )
         self.targetCombo = ComboBox(self.defaultTargetCard)
-        self.targetCombo.setMinimumWidth(160)
-        self.targetCombo.addItem(self.tr("PC 本地"), userData="pc")
-        self.targetCombo.addItem(self.tr("飞牛 NAS"), userData="nas")
+        self.targetCombo.setMinimumWidth(180)
         addCardWidget(self.defaultTargetCard, self.targetCombo)
 
         self.connectionGroup.addSettingCards([
+            self.serverSelectCard,
             self.statusCard,
             self.scanCard,
+            self.nameCard,
             self.hostCard,
-            self.portCard,
             self.tokenCard,
+            self.insecureTlsCard,
+            self.socks5Card,
             self.autoConnectCard,
             self.defaultTargetCard,
         ])
@@ -657,13 +753,14 @@ class NasSettingPage(QWidget):
         addCardWidget(self.defaultFolderCard, self.browseFolderBtn, spacing=8)
         addCardWidget(self.defaultFolderCard, self.refreshRootsBtn, spacing=8)
 
-        self.syncPcSettingsCard = SwitchSettingCard(
+        self.syncPcSettingsCard = SettingCard(
             FluentIcon.SYNC,
             self.tr("同步 PC 设置到 NAS"),
             self.tr("自动同步下载线程、限速与视频画质/音轨/弹幕/字幕等功能包选项，不同步下载目录与代理"),
-            self._config.syncPcSettings,
             self.syncGroup,
         )
+        self.syncPcSettingsSwitch = SwitchButton(self.syncPcSettingsCard)
+        addCardWidget(self.syncPcSettingsCard, self.syncPcSettingsSwitch)
 
         self.syncActionCard = PrimaryPushSettingCard(
             self.tr("立即同步"),
@@ -787,20 +884,27 @@ class NasSettingPage(QWidget):
         self.hBoxLayout.addWidget(self.scrollArea, 1)
 
     def _bind(self) -> None:
+        self.serverCombo.currentIndexChanged.connect(self._onServerSelected)
+        self.addServerBtn.clicked.connect(self._onAddServerClicked)
+        self.deleteServerBtn.clicked.connect(self._onDeleteServerClicked)
+
         self.statusCard.clicked.connect(self._onConnectClicked)
         self.pairButton.clicked.connect(self._onPairClicked)
-        self.scanCard.clicked.connect(self._onScanClicked)
+        self.scanButton.clicked.connect(self._onScanClicked)
 
+        self.nameEdit.editingFinished.connect(self._saveName)
         self.hostEdit.editingFinished.connect(self._saveHost)
-        self.portSpin.valueChanged.connect(self._savePort)
         self.tokenEdit.editingFinished.connect(self._saveToken)
+        self.insecureTlsSwitch.checkedChanged.connect(self._saveInsecureTls)
+        self.socks5Edit.editingFinished.connect(self._saveSocks5)
+        self.autoConnectSwitch.checkedChanged.connect(self._saveAutoConnect)
         self.targetCombo.currentIndexChanged.connect(self._saveDefaultTarget)
 
         self.browseFolderBtn.clicked.connect(self._onBrowseFolderClicked)
         self.refreshRootsBtn.clicked.connect(self._onRefreshRootsClicked)
 
         self.syncActionCard.clicked.connect(self._onSyncNowClicked)
-        self._config.syncPcSettings.valueChanged.connect(self._onSyncModeChanged)
+        self.syncPcSettingsSwitch.checkedChanged.connect(self._onSyncModeChanged)
         self.refreshRuntimesBtn.clicked.connect(self._onRefreshRuntimesClicked)
 
         self.remotePreBlockSpin.valueChanged.connect(lambda v: self._commitRemoteSetting("preBlockNum", int(v)))
@@ -813,15 +917,24 @@ class NasSettingPage(QWidget):
             lambda: self._commitRemoteSetting("proxyServer", self.remoteProxyEdit.text().strip() or "Off")
         )
 
-        self._client.connectionChanged.connect(self._refreshConnectionBanner)
-        if hasattr(self._client, "runtimesChanged"):
-            self._client.runtimesChanged.connect(self._renderRuntimes)
-        if hasattr(self._client, "remoteSettingsChanged"):
-            self._client.remoteSettingsChanged.connect(self._renderRemoteSettings)
-        if hasattr(self._client, "remotePackSettingsChanged"):
-            self._client.remotePackSettingsChanged.connect(self._renderRemotePackSettings)
-        if hasattr(self._client, "pcSettingsSynced"):
-            self._client.pcSettingsSynced.connect(self._refreshSyncSummary)
+        if self._cluster is not None:
+            self._cluster.serversChanged.connect(self._refreshServerSelector)
+            self._cluster.activeServerChanged.connect(self._onActiveServerChanged)
+            self._cluster.connectionChanged.connect(self._onClusterConnectionChanged)
+            self._cluster.runtimesChanged.connect(self._onClusterRuntimesChanged)
+            self._cluster.remoteSettingsChanged.connect(self._onClusterRemoteSettingsChanged)
+            self._cluster.remotePackSettingsChanged.connect(self._onClusterRemotePackSettingsChanged)
+            self._cluster.pcSettingsSynced.connect(self._onClusterPcSettingsSynced)
+        else:
+            self._client.connectionChanged.connect(self._refreshConnectionBanner)
+            if hasattr(self._client, "runtimesChanged"):
+                self._client.runtimesChanged.connect(self._renderRuntimes)
+            if hasattr(self._client, "remoteSettingsChanged"):
+                self._client.remoteSettingsChanged.connect(self._renderRemoteSettings)
+            if hasattr(self._client, "remotePackSettingsChanged"):
+                self._client.remotePackSettingsChanged.connect(self._renderRemotePackSettings)
+            if hasattr(self._client, "pcSettingsSynced"):
+                self._client.pcSettingsSynced.connect(self._refreshSyncSummary)
 
         # Keep left SettingGroupNav synced to the last visible group when scrolled to the bottom
         bar = self.scrollArea.verticalScrollBar()
@@ -860,7 +973,7 @@ class NasSettingPage(QWidget):
 
     def _allowedGroups(self) -> set[CollapsibleSettingCardGroup]:
         connected = bool(self._client.isConnected)
-        syncOn = bool(self._config.syncPcSettings.value)
+        syncOn = self._isSyncPcSettingsEnabled()
         groups: set[CollapsibleSettingCardGroup] = {self.connectionGroup, self.syncGroup}
         if connected:
             groups.add(self.runtimesGroup)
@@ -897,67 +1010,227 @@ class NasSettingPage(QWidget):
         if lastVisibleRow >= 0:
             self.groupNav._selectRow(lastVisibleRow)
 
+    # ── Multi-server management & cluster event routing ──
+
+    def _refreshServerSelector(self) -> None:
+        if self._cluster is None:
+            self.serverSelectCard.hide()
+            return
+        profiles = list(self._cluster.profiles)
+        activeId = self._cluster.activeServerId
+        with QSignalBlocker(self.serverCombo):
+            self.serverCombo.clear()
+            for prof in profiles:
+                client = self._cluster.clientById(prof.id)
+                dot = "● " if (client is not None and client.isConnected) else "○ "
+                self.serverCombo.addItem(f"{dot}{prof.displayName}", userData=prof.id)
+            idx = self.serverCombo.findData(activeId)
+            if idx >= 0:
+                self.serverCombo.setCurrentIndex(idx)
+        self.deleteServerBtn.setEnabled(len(profiles) > 1)
+        self._refreshTargetCombo()
+
+    def _refreshTargetCombo(self) -> None:
+        with QSignalBlocker(self.targetCombo):
+            self.targetCombo.clear()
+            self.targetCombo.addItem(self.tr("PC 本地"), userData="pc")
+            if self._cluster is not None:
+                for prof in self._cluster.profiles:
+                    self.targetCombo.addItem(prof.displayName, userData=prof.id)
+                resolver = getattr(self._config, "resolveDefaultTarget", None)
+                current = resolver(self._cluster.profiles) if callable(resolver) else str(self._config.defaultTarget.value or "pc")
+            else:
+                self.targetCombo.addItem(self.tr("飞牛 NAS"), userData="nas")
+                current = str(self._config.defaultTarget.value or "pc")
+            idx = self.targetCombo.findData(current)
+            self.targetCombo.setCurrentIndex(idx if idx >= 0 else 0)
+
+    def _onServerSelected(self, index: int) -> None:
+        if index < 0 or self._cluster is None:
+            return
+        serverId = str(self.serverCombo.itemData(index) or "")
+        if serverId and serverId != self._cluster.activeServerId:
+            self._cluster.setActiveServer(serverId)
+
+    def _onAddServerClicked(self) -> None:
+        if self._cluster is None:
+            return
+        self._cluster.addServer(select=True)
+        self.hostEdit.setFocus()
+
+    def _onDeleteServerClicked(self) -> None:
+        if self._cluster is None or len(self._cluster.profiles) <= 1:
+            return
+        prof = self._activeProfile()
+        name = prof.displayName if prof is not None else self._activeServerId()
+        dialog = MessageBox(
+            self.tr("删除服务器"),
+            self.tr("确定要删除服务器「{0}」的配置吗？不会影响 NAS 上的已下载文件。").format(name),
+            self.window(),
+        )
+        confirmed = dialog.exec()
+        dialog.deleteLater()
+        if confirmed and prof is not None:
+            self._cluster.removeServer(prof.id)
+
+    def _onActiveServerChanged(self, _serverId: str) -> None:
+        self._packUisLoaded = False
+        self._didAutoRefreshRuntimes = False
+        self._clearDeviceCards()
+        for rid in list(self._runtimeCards):
+            card = self._runtimeCards.pop(rid)
+            self.runtimesGroup.cardLayout.removeWidget(card)
+            card.deleteLater()
+        for group in self._remotePackGroups:
+            self.vBoxLayout.removeWidget(group)
+            group.deleteLater()
+        self._remotePackGroups.clear()
+        self._remotePackWidgets.clear()
+
+        self._refreshServerSelector()
+        self._syncFromConfig()
+        self._refreshConnectionBanner(self._client.isConnected, self._client.statusText)
+
+    def _onClusterConnectionChanged(self, serverId: str, connected: bool, statusText: str) -> None:
+        self._refreshServerSelector()
+        if serverId == self._activeServerId():
+            self._refreshConnectionBanner(connected, statusText)
+
+    def _onClusterRuntimesChanged(self, serverId: str, runtimes: list[dict[str, Any]]) -> None:
+        if serverId == self._activeServerId():
+            self._renderRuntimes(runtimes)
+
+    def _onClusterRemoteSettingsChanged(self, serverId: str, settings: dict[str, Any]) -> None:
+        if serverId == self._activeServerId():
+            self._renderRemoteSettings(settings)
+
+    def _onClusterRemotePackSettingsChanged(self, serverId: str, packSettings: dict[str, Any]) -> None:
+        if serverId == self._activeServerId():
+            self._renderRemotePackSettings(packSettings)
+
+    def _onClusterPcSettingsSynced(self, serverId: str, summary: dict[str, Any]) -> None:
+        if serverId == self._activeServerId():
+            self._refreshSyncSummary(summary)
+
     # ── Config sync & connection banner ──
 
     def _syncFromConfig(self) -> None:
-        self.hostEdit.setText(str(self._config.host.value or ""))
-        self.portSpin.blockSignals(True)
-        self.portSpin.setValue(int(self._config.port.value or 14371))
-        self.portSpin.blockSignals(False)
-        self.tokenEdit.setText(str(self._config.token.value or ""))
+        prof = self._activeProfile()
+        if prof is not None:
+            with QSignalBlocker(self.nameEdit):
+                self.nameEdit.setText(str(prof.name or ""))
+            with QSignalBlocker(self.hostEdit):
+                self.hostEdit.setText(str(prof.url or ""))
+            with QSignalBlocker(self.tokenEdit):
+                self.tokenEdit.setText(str(prof.token or ""))
+            with QSignalBlocker(self.insecureTlsSwitch):
+                self.insecureTlsSwitch.setChecked(bool(prof.allowInsecureTls))
+            with QSignalBlocker(self.socks5Edit):
+                self.socks5Edit.setText(str(prof.socks5Proxy or ""))
+            with QSignalBlocker(self.autoConnectSwitch):
+                self.autoConnectSwitch.setChecked(bool(prof.autoConnect))
+            with QSignalBlocker(self.syncPcSettingsSwitch):
+                self.syncPcSettingsSwitch.setChecked(bool(prof.syncPcSettings))
+        else:
+            with QSignalBlocker(self.nameEdit):
+                self.nameEdit.setText(str(self._config.hostname.value or ""))
+            with QSignalBlocker(self.hostEdit):
+                host = str(self._config.host.value or "").strip()
+                port = int(self._config.port.value or 14371)
+                self.hostEdit.setText(f"http://{host}:{port}" if host and "://" not in host else host)
+            with QSignalBlocker(self.tokenEdit):
+                self.tokenEdit.setText(str(self._config.token.value or ""))
+            with QSignalBlocker(self.insecureTlsSwitch):
+                self.insecureTlsSwitch.setChecked(False)
+            with QSignalBlocker(self.socks5Edit):
+                self.socks5Edit.setText("")
+            with QSignalBlocker(self.autoConnectSwitch):
+                self.autoConnectSwitch.setChecked(bool(self._config.autoConnect.value))
+            with QSignalBlocker(self.syncPcSettingsSwitch):
+                self.syncPcSettingsSwitch.setChecked(bool(self._config.syncPcSettings.value))
 
-        target = str(self._config.defaultTarget.value or "pc")
-        self.targetCombo.blockSignals(True)
-        idx = self.targetCombo.findData(target)
-        self.targetCombo.setCurrentIndex(idx if idx >= 0 else 0)
-        self.targetCombo.blockSignals(False)
-
+        self._refreshTargetCombo()
         self._refreshFolderLabel()
 
-    def _saveHost(self) -> None:
-        cfg.set(self._config.host, self.hostEdit.text().strip())
+    def _updateActiveProfile(self, **fields: Any) -> None:
+        if self._cluster is not None:
+            sid = self._activeServerId()
+            if sid:
+                self._cluster.updateServer(sid, **fields)
 
-    def _savePort(self, value: int) -> None:
-        cfg.set(self._config.port, int(value))
+    def _saveName(self) -> None:
+        name = self.nameEdit.text().strip()
+        self._updateActiveProfile(name=name)
+        if self._cluster is None:
+            cfg.set(self._config.hostname, name)
+
+    def _saveHost(self) -> None:
+        raw = self.hostEdit.text().strip()
+        self._updateActiveProfile(url=raw)
+        if self._cluster is None:
+            cfg.set(self._config.host, raw)
 
     def _saveToken(self) -> None:
-        cfg.set(self._config.token, self.tokenEdit.text().strip())
+        tok = self.tokenEdit.text().strip()
+        self._updateActiveProfile(token=tok)
+        if self._cluster is None:
+            cfg.set(self._config.token, tok)
+
+    def _saveInsecureTls(self, checked: bool) -> None:
+        self._updateActiveProfile(allowInsecureTls=bool(checked))
+
+    def _saveSocks5(self) -> None:
+        proxy = self.socks5Edit.text().strip()
+        self._updateActiveProfile(socks5Proxy=proxy)
+
+    def _saveAutoConnect(self, checked: bool) -> None:
+        self._updateActiveProfile(autoConnect=bool(checked))
+        if self._cluster is None:
+            cfg.set(self._config.autoConnect, bool(checked))
 
     def _saveDefaultTarget(self, index: int) -> None:
         data = self.targetCombo.itemData(index)
-        if data in ("pc", "nas"):
+        if isinstance(data, str) and data:
             cfg.set(self._config.defaultTarget, data)
 
     def _refreshFolderLabel(self) -> None:
-        folder = str(self._config.lastNasFolder.value or "").strip() or getattr(self._client, "defaultRoot", "")
+        prof = self._activeProfile()
+        folder = (
+            (str(prof.lastFolder or "").strip() if prof is not None else "")
+            or str(getattr(self._client, "lastFolder", "") or "").strip()
+            or getattr(self._client, "defaultRoot", "")
+        )
         self.defaultFolderCard.setContent(folder or self.tr("未设置（将使用 NAS 默认共享目录）"))
 
     def _refreshConnectionBanner(self, connected: bool, statusText: str) -> None:
         isConnecting = bool(getattr(self._client, "isConnecting", False))
         isReconnecting = bool(getattr(self._client, "isReconnecting", False))
+        endpoint = getattr(self._client, "endpoint", None)
+        addrText = endpoint.baseUrl if endpoint is not None and endpoint.host else self.hostEdit.text().strip()
         if connected:
+            platformLabel = _platformLabel(getattr(self._client, "remotePlatform", "fnos"))
+            prof = self._activeProfile()
             name = (
-                getattr(self._client, "hostname", "")
-                or str(self._config.hostname.value or "")
-                or str(self._config.host.value or "飞牛 NAS")
+                (prof.displayName if prof is not None and prof.name else "")
+                or getattr(self._client, "hostname", "")
+                or addrText
+                or platformLabel
             )
-            host = str(self._config.host.value or "")
-            port = int(self._config.port.value or 14371)
             self.statusCard.setTitle(self.tr("已连接到 {0}").format(name))
-            self.statusCard.setContent(f"{host}:{port}" + (f" · {statusText}" if statusText else ""))
+            self.statusCard.setContent(
+                f"{platformLabel} · {addrText}" + (f" · {statusText}" if statusText else "")
+            )
             self.connectButton.setText(self.tr("断开连接"))
         elif isConnecting:
-            host = str(self._config.host.value or "")
-            port = int(self._config.port.value or 14371)
-            self.statusCard.setTitle(self.tr("正在连接飞牛 NAS..."))
-            self.statusCard.setContent(statusText or f"{host}:{port}")
+            self.statusCard.setTitle(self.tr("正在连接 NAS..."))
+            self.statusCard.setContent(statusText or addrText)
             self.connectButton.setText(self.tr("停止连接"))
         elif isReconnecting:
             self.statusCard.setTitle(self.tr("连接失败，等待重连"))
             self.statusCard.setContent(statusText or self.tr("正在等待自动重试"))
             self.connectButton.setText(self.tr("立即重试"))
         else:
-            self.statusCard.setTitle(self.tr("未连接到飞牛 NAS"))
+            self.statusCard.setTitle(self.tr("未连接到 NAS"))
             self.statusCard.setContent(statusText or self.tr("配置 NAS 地址并完成配对后即可同步与远程下载"))
             self.connectButton.setText(self.tr("立即连接"))
 
@@ -970,7 +1243,7 @@ class NasSettingPage(QWidget):
             self._refreshSyncSummary(getattr(self._client, "lastSyncSummary", None))
             self._renderRuntimes(getattr(self._client, "runtimes", []) or [])
             self._renderRemoteSettings(getattr(self._client, "remoteSettings", {}) or {})
-            if not self._config.syncPcSettings.value:
+            if not self._isSyncPcSettingsEnabled():
                 self._loadRemotePackUis()
         else:
             self._packUisLoaded = False
@@ -980,13 +1253,15 @@ class NasSettingPage(QWidget):
         if self._client.isConnected or bool(getattr(self._client, "isConnecting", False)):
             self._client.runAsync(self._client.disconnect(), owner=self)
             return
+        self._saveName()
         self._saveHost()
-        self._savePort(self.portSpin.value())
         self._saveToken()
-        if not str(self._config.host.value or "").strip():
+        self._saveSocks5()
+        url = self.hostEdit.text().strip()
+        if not url:
             InfoBar.warning(
-                self.tr("请先填写 NAS 地址"),
-                self.tr("可手动输入 IP 或点击“扫描局域网”自动发现"),
+                self.tr("请先填写服务器地址"),
+                self.tr("可输入完整 URL / IP，或点击“扫描网络”自动发现"),
                 duration=3000,
                 position=InfoBarPosition.BOTTOM_RIGHT,
                 parent=self.window(),
@@ -1005,14 +1280,14 @@ class NasSettingPage(QWidget):
         )
 
     def _onPairClicked(self) -> None:
+        self._saveName()
         self._saveHost()
-        self._savePort(self.portSpin.value())
-        host = str(self._config.host.value or "").strip()
-        port = int(self._config.port.value or 14371)
-        if not host:
+        self._saveSocks5()
+        url = self.hostEdit.text().strip()
+        if not url:
             InfoBar.warning(
-                self.tr("请先填写 NAS 地址"),
-                self.tr("请先扫描或输入飞牛 NAS 的局域网 IP"),
+                self.tr("请先填写服务器地址"),
+                self.tr("请先扫描或输入 NAS 的局域网 IP / 完整 URL"),
                 duration=3000,
                 position=InfoBarPosition.BOTTOM_RIGHT,
                 parent=self.window(),
@@ -1023,13 +1298,17 @@ class NasSettingPage(QWidget):
         self.pairButton.setText(self.tr("等待 NAS 批准..."))
         InfoBar.info(
             self.tr("已发送配对请求"),
-            self.tr("请在飞牛 NAS WebUI 弹出的审批对话框中点击“批准连接”"),
+            self.tr("请在 NAS WebUI 弹出的审批对话框中点击“批准连接”"),
             duration=8000,
             position=InfoBarPosition.BOTTOM_RIGHT,
             parent=self.window(),
         )
         self._client.runAsync(
-            self._client.requestPair(host, port),
+            self._client.requestPair(
+                url,
+                allowInsecureTls=self.insecureTlsSwitch.isChecked(),
+                socks5Proxy=self.socks5Edit.text().strip(),
+            ),
             done=self._onPairFinished,
             failed=self._onPairFailed,
             owner=self,
@@ -1042,7 +1321,7 @@ class NasSettingPage(QWidget):
             self._syncFromConfig()
             InfoBar.success(
                 self.tr("配对成功"),
-                self.tr("已自动保存 Token 并连接到 {0}").format(result.get("hostname") or self._config.host.value),
+                self.tr("已自动保存 Token 并连接到 {0}").format(result.get("hostname") or self.hostEdit.text().strip()),
                 duration=4000,
                 position=InfoBarPosition.BOTTOM_RIGHT,
                 parent=self.window(),
@@ -1075,24 +1354,34 @@ class NasSettingPage(QWidget):
         self._deviceCards.clear()
 
     def _onScanClicked(self) -> None:
-        self.scanCard.button.setEnabled(False)
+        self.scanButton.setEnabled(False)
+        self.scanButton.setText(self.tr("扫描中..."))
+        self.scanSpinner.start()
         self.scanSpinner.show()
+        if self._cluster is not None and hasattr(self._cluster, "discoverServers"):
+            coro = self._cluster.discoverServers(timeout=2.5)
+        elif hasattr(self._client, "discoverServers"):
+            coro = self._client.discoverServers(timeout=2.5)
+        else:
+            coro = self._client.discoverLan(timeout=1.5)
         self._client.runAsync(
-            self._client.discoverLan(timeout=1.5),
+            coro,
             done=self._onScanFinished,
             failed=self._onScanFailed,
             owner=self,
         )
 
     def _onScanFinished(self, devices: list[dict[str, Any]]) -> None:
-        self.scanCard.button.setEnabled(True)
+        self.scanButton.setEnabled(True)
+        self.scanButton.setText(self.tr("扫描网络"))
+        self.scanSpinner.stop()
         self.scanSpinner.hide()
         self._clearDeviceCards()
 
         if not devices:
             InfoBar.warning(
-                self.tr("未发现飞牛 NAS"),
-                self.tr("请确认飞牛端已开启「PC 桌面端互联」且处于同一局域网"),
+                self.tr("未发现 NAS 设备"),
+                self.tr("请确认飞牛 fnOS 或 Docker NAS 端已开启「PC 桌面端互联」，或检查 Tailscale / EasyTier 状态"),
                 duration=4000,
                 position=InfoBarPosition.BOTTOM_RIGHT,
                 parent=self.window(),
@@ -1101,19 +1390,35 @@ class NasSettingPage(QWidget):
 
         insertPos = self.connectionGroup.cardLayout.indexOf(self.scanCard) + 1
         for device in devices:
-            hostname = str(device.get("hostname") or device.get("host") or "fnOS NAS")
+            network = str(device.get("network") or "LAN").strip() or "LAN"
+            platform = str(device.get("platform") or "fnos").strip().lower()
+            platformLabel = _platformLabel(platform)
+            defaultName = "Docker NAS" if platform == "docker" else "fnOS NAS"
+            hostname = str(device.get("hostname") or device.get("host") or defaultName)
             host = str(device.get("host") or device.get("ip") or "")
             port = int(device.get("port") or 14371)
             version = str(device.get("version") or "")
-            subtitle = f"{host}:{port}" + (f" · v{version}" if version else "")
+            latMs = device.get("latMs")
+
+            parts = [network, platformLabel, f"{host}:{port}"]
+            if version:
+                parts.append(f"v{version}")
+            if isinstance(latMs, (int, float)) and latMs > 0:
+                parts.append(f"{latMs:.0f}ms")
+            subtitle = " · ".join(parts)
 
             card = PushSettingCard(
-                self.tr("使用此设备"),
+                self.tr("填入当前"),
                 FluentIcon.CLOUD,
                 self.tr("发现设备: {0}").format(hostname),
                 subtitle,
                 self.connectionGroup,
             )
+            if self._cluster is not None:
+                addBtn = PushButton(FluentIcon.ADD, self.tr("新增服务器"), card)
+                addCardWidget(card, addBtn, before=card.button, spacing=8)
+                addBtn.clicked.connect(lambda _=False, d=device: self._onDeviceAddAsNew(d))
+
             card.clicked.connect(lambda _=False, d=device: self._onDeviceSelected(d))
             self.connectionGroup.addSettingCard(card)
             # Re-position right below scanCard inside the same group
@@ -1123,7 +1428,9 @@ class NasSettingPage(QWidget):
             self._deviceCards.append(card)
 
     def _onScanFailed(self, error: Exception) -> None:
-        self.scanCard.button.setEnabled(True)
+        self.scanButton.setEnabled(True)
+        self.scanButton.setText(self.tr("扫描网络"))
+        self.scanSpinner.stop()
         self.scanSpinner.hide()
         InfoBar.error(
             self.tr("扫描失败"),
@@ -1133,21 +1440,69 @@ class NasSettingPage(QWidget):
             parent=self.window(),
         )
 
-    def _onDeviceSelected(self, device: dict[str, Any]) -> None:
+    @staticmethod
+    def _deviceUrl(device: dict[str, Any]) -> str:
+        rawUrl = str(device.get("url") or "").strip()
+        if rawUrl:
+            return rawUrl
         host = str(device.get("host") or device.get("ip") or "").strip()
         port = int(device.get("port") or 14371)
+        if not host:
+            return ""
+        if ":" in host and not host.startswith("["):
+            return f"http://[{host}]:{port}"
+        return f"http://{host}:{port}"
+
+    def _onDeviceSelected(self, device: dict[str, Any]) -> None:
+        url = self._deviceUrl(device)
         hostname = str(device.get("hostname") or "").strip()
-        if host:
-            self.hostEdit.setText(host)
-            cfg.set(self._config.host, host)
-        self.portSpin.setValue(port)
-        cfg.set(self._config.port, port)
+        platform = str(device.get("platform") or "fnos").strip().lower()
+        serverId = str(device.get("serverId") or "").strip()
+
+        updates: dict[str, Any] = {}
+        if url:
+            self.hostEdit.setText(url)
+            updates["url"] = url
         if hostname:
-            cfg.set(self._config.hostname, hostname)
+            if not self.nameEdit.text().strip():
+                self.nameEdit.setText(hostname)
+                updates["name"] = hostname
+        if platform in ("fnos", "docker"):
+            updates["platform"] = platform
+        if serverId:
+            updates["serverId"] = serverId
+        if updates:
+            self._updateActiveProfile(**updates)
+
         self._clearDeviceCards()
         InfoBar.success(
             self.tr("已填入 NAS 地址"),
-            self.tr("{0}:{1}，请点击「一键配对」或「立即连接」").format(host, port),
+            self.tr("{0}，请点击「一键配对」或「立即连接」").format(url),
+            duration=3500,
+            position=InfoBarPosition.BOTTOM_RIGHT,
+            parent=self.window(),
+        )
+
+    def _onDeviceAddAsNew(self, device: dict[str, Any]) -> None:
+        if self._cluster is None:
+            self._onDeviceSelected(device)
+            return
+        from .config import ServerProfile
+        url = self._deviceUrl(device)
+        hostname = str(device.get("hostname") or device.get("host") or "").strip()
+        platform = str(device.get("platform") or "fnos").strip().lower()
+        serverId = str(device.get("serverId") or "").strip()
+        prof = ServerProfile.fromDict({
+            "name": hostname,
+            "url": url,
+            "platform": platform if platform in ("fnos", "docker") else "fnos",
+            "serverId": serverId,
+        })
+        self._cluster.addServer(prof, select=True)
+        self._clearDeviceCards()
+        InfoBar.success(
+            self.tr("已新增服务器"),
+            self.tr("{0} ({1})，请点击「一键配对」或「立即连接」").format(prof.displayName, url),
             duration=3500,
             position=InfoBarPosition.BOTTOM_RIGHT,
             parent=self.window(),
@@ -1156,11 +1511,16 @@ class NasSettingPage(QWidget):
     def _onBrowseFolderClicked(self) -> None:
         if not self._client.isConnected:
             return
-        initial = str(self._config.lastNasFolder.value or "").strip() or getattr(self._client, "defaultRoot", "")
+        prof = self._activeProfile()
+        initial = (
+            (str(prof.lastFolder or "").strip() if prof is not None else "")
+            or getattr(self._client, "defaultRoot", "")
+        )
         dialog = NasFolderDialog(self._client, self._runner, initialPath=initial, parent=self.window())
         if dialog.exec():
             chosen = dialog.selectedPath().strip()
             if chosen:
+                self._updateActiveProfile(lastFolder=chosen)
                 cfg.set(self._config.lastNasFolder, chosen)
                 self._refreshFolderLabel()
         dialog.deleteLater()
@@ -1194,7 +1554,7 @@ class NasSettingPage(QWidget):
 
     def _refreshSectionVisibility(self) -> None:
         connected = bool(self._client.isConnected)
-        syncOn = bool(self._config.syncPcSettings.value)
+        syncOn = self._isSyncPcSettingsEnabled()
         self.syncActionCard.setVisible(syncOn)
         self.runtimesGroup.setVisible(connected)
         showIndependent = connected and not syncOn
@@ -1204,6 +1564,9 @@ class NasSettingPage(QWidget):
         self.groupNav.refresh()
 
     def _onSyncModeChanged(self, enabled: bool) -> None:
+        self._updateActiveProfile(syncPcSettings=bool(enabled))
+        if self._cluster is None:
+            cfg.set(self._config.syncPcSettings, bool(enabled))
         self._refreshSectionVisibility()
         if not self._client.isConnected:
             return
@@ -1380,7 +1743,7 @@ class NasSettingPage(QWidget):
     # ── Independent NAS settings (directly in vBoxLayout for SettingGroupNav & search) ──
 
     def _commitRemoteSetting(self, key: str, value: Any) -> None:
-        if not self._client.isConnected or self._config.syncPcSettings.value:
+        if not self._client.isConnected or self._isSyncPcSettingsEnabled():
             return
         self._client.runAsync(
             self._client.setRemoteSetting(key, value),
@@ -1443,7 +1806,7 @@ class NasSettingPage(QWidget):
             return
 
         currentValues = getattr(self._client, "remotePackSettings", {}) or {}
-        showIndependent = bool(self._client.isConnected) and not bool(self._config.syncPcSettings.value)
+        showIndependent = bool(self._client.isConnected) and not self._isSyncPcSettingsEnabled()
 
         for packId, info in packUis.items():
             if packId == "fnos_pack" or not isinstance(info, dict):
@@ -1551,7 +1914,7 @@ class NasSettingPage(QWidget):
                     widget.setText("" if val is None else str(val))
 
     def _commitRemotePackSetting(self, packId: str, key: str, value: Any) -> None:
-        if not self._client.isConnected or self._config.syncPcSettings.value:
+        if not self._client.isConnected or self._isSyncPcSettingsEnabled():
             return
         self._client.runAsync(
             self._client.setRemotePackSetting(packId, key, value),

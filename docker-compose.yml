@@ -1,0 +1,37 @@
+# Ghost Downloader NAS — Docker Compose 配置
+# 适用于群晖 (Synology)、威联通 (QNAP)、Unraid、TrueNAS、绿联、飞牛 fnOS Docker 等任意支持 Docker 的 NAS / Linux 主机。
+#
+# 快速启动：
+#   docker compose up -d
+# 查看日志：
+#   docker compose logs -f
+
+services:
+  ghost-downloader:
+    image: ghcr.io/sakurasamui/ghost-downloader-nas:latest
+    # 如需本地源码构建，取消下面注释并注释掉上面的 image：
+    # build:
+    #   context: .
+    #   args:
+    #     INCLUDE_FFMPEG: "true"
+    container_name: ghost-downloader
+    restart: unless-stopped
+    ports:
+      - "8080:8080"     # WebUI 管理界面（访问 http://<NAS_IP>:8080）
+      - "14371:14371"   # Ghost Downloader 3 桌面端互联 (Peer Link)
+      - "6800:6800"     # Aria2 RPC 兼容接口（可选，不需要可删除）
+    environment:
+      - PUID=1000                         # 运行用户 UID（建议改为 NAS 常用账号 UID，可通过 `id` 查看）
+      - PGID=1000                         # 运行用户组 GID
+      - UMASK=0002                        # 下载文件权限掩码（0002 便于 SMB/文件管理读写）
+      - TZ=Asia/Shanghai                  # 时区
+      - GD_WEB_PORT=8080                  # 容器内 WebUI 监听端口
+      - GD_DOWNLOAD_ROOTS=/downloads      # 允许访问的下载根目录，多目录用冒号分隔，如 /downloads:/media
+      # WebUI 登录鉴权（强烈建议在公网或多人局域网环境下设置密码；留空则免登录直接访问）：
+      # - GD_USERNAME=admin
+      # - GD_PASSWORD=change_me_strong_password
+    volumes:
+      - ./config:/config                  # 应用配置、任务记录与运行组件（yt-dlp/FFmpeg 等）
+      - ./downloads:/downloads            # 默认下载目录（挂载到你的 NAS 共享文件夹）
+      # 如需额外挂载其他媒体库或外接硬盘，同时加入 GD_DOWNLOAD_ROOTS：
+      # - /volume1/media:/media

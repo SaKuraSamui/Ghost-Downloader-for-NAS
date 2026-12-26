@@ -1,82 +1,96 @@
 <div align="center">
 
-<img src="fpk/ICON_256.PNG" alt="Ghost Downloader for fnOS" width="112" height="112" />
+<img src="fpk/ICON_256.PNG" alt="Ghost Downloader for NAS" width="112" height="112" />
 
-# Ghost Downloader for fnOS
+# Ghost Downloader for NAS
 
-飞牛 fnOS 原生高速下载器与 Ghost Downloader 3 桌面端互联套件
+为 **Docker 全 NAS**（群晖 / 威联通 / Unraid / TrueNAS / 绿联 / 飞牛）与 **飞牛 fnOS** 打造的高速下载器与桌面端多机互联套件
 
 <p>
-<a href="https://github.com/SaKuraSamui/Ghost-Downloader-for-fnOS/stargazers"><img src="https://m3-markdown-badges.vercel.app/stars/1/2/SaKuraSamui/Ghost-Downloader-for-fnOS" alt="GitHub Stars" height="30" /></a>
-<a href="https://github.com/SaKuraSamui/Ghost-Downloader-for-fnOS/issues"><img src="https://m3-markdown-badges.vercel.app/issues/1/2/SaKuraSamui/Ghost-Downloader-for-fnOS" alt="GitHub Issues" height="30" /></a>
+<a href="https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/stargazers"><img src="https://m3-markdown-badges.vercel.app/stars/1/2/SaKuraSamui/Ghost-Downloader-for-NAS" alt="GitHub Stars" height="30" /></a>
+<a href="https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/issues"><img src="https://m3-markdown-badges.vercel.app/issues/1/2/SaKuraSamui/Ghost-Downloader-for-NAS" alt="GitHub Issues" height="30" /></a>
 <a href="LICENSE"><img src="https://ziadoua.github.io/m3-Markdown-Badges/badges/LicenceGPLv3/licencegplv32.svg" alt="GPLv3 License" height="30" /></a>
-<img src="https://ziadoua.github.io/m3-Markdown-Badges/badges/Debian/debian2.svg" alt="Debian / fnOS" height="30" />
+<img src="https://ziadoua.github.io/m3-Markdown-Badges/badges/Docker/docker2.svg" alt="Docker" height="30" />
 <img src="https://ziadoua.github.io/m3-Markdown-Badges/badges/Python/python2.svg" alt="Python" height="30" />
 <img src="https://ziadoua.github.io/m3-Markdown-Badges/badges/React/react2.svg" alt="React" height="30" />
 </p>
 
-[下载发布版](https://github.com/SaKuraSamui/Ghost-Downloader-for-fnOS/releases) · [反馈问题](https://github.com/SaKuraSamui/Ghost-Downloader-for-fnOS/issues) · [上游项目](https://github.com/XiaoYouChR/Ghost-Downloader-3)
+[下载发布版](https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases) · [反馈问题](https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/issues) · [上游项目](https://github.com/XiaoYouChR/Ghost-Downloader-3)
 
 <br />
 
-<img src="docs/images/desktop-tasks.png" alt="Ghost Downloader for fnOS 任务列表" width="100%" />
+<img src="docs/images/desktop-tasks.png" alt="Ghost Downloader for NAS 多机混排任务列表" width="100%" />
 
 </div>
 
 ## 特性
 
-* **原生 fnOS 应用**：基于 [Ghost Downloader 3](https://github.com/XiaoYouChR/Ghost-Downloader-3) 核心引擎，接入飞牛统一网关与共享目录授权，开箱即用。
-* **全协议支持**：支持 HTTP、BitTorrent/磁力、FTP、M3U8/DASH、eD2k，以及 Bilibili、YouTube、GitHub、HuggingFace 等 13 个功能包与 Aria2 RPC。
-* **Material Design 3 WebUI**：自适应桌面端与移动端，支持画质/音轨/弹幕/字幕/片段裁切、共享目录浏览、在线播放与 PotPlayer 一键串流。
-* **桌面端零侵入互联（`fnos_pack`）**：添加任务窗口一键切换 PC / NAS，任务列表实时混排同步，侧边栏原生「NAS 设置」支持局域网发现、一键配对、PC 设置自动同步与远程组件管理。
+* **Docker 全 NAS + fnOS 原生双形态**：同一套代码同时支持多架构 Docker（`amd64`/`arm64`、`PUID`/`PGID` 降权、可选登录鉴权）与飞牛 fnOS 原生 `.fpk`（在线版 / 离线版），完整继承 [Ghost Downloader 3](https://github.com/XiaoYouChR/Ghost-Downloader-3) 全 13 个协议与站点功能包。
+* **MD3 Expressive 双端 WebUI**：Docker 全屏自适应可折叠侧栏 + 登录页 + 内置视频在线播放，移动端专属布局，fnOS 内嵌模式自动跟随系统深浅主题。
+* **桌面端零侵入多机互联（`fnos_pack`）**：单台 PC **同时连接多台 NAS**，添加任务窗口一键切换 PC / 各 NAS 并同步视频画质与片段裁切，任务列表实时混排且自带服务器名徽章。
+* **全场景组网与安全**：内置 **LAN / Tailscale / EasyTier** 自动发现，支持 `https/wss` 反代、IPv6、子路径、EasyTier `--no-tun` SOCKS5 代理、单端口复用与短时播放令牌。
+* **便捷媒体与设置同步**：已完成视频一键在线播放或直连 PotPlayer / VLC / mpv，支持默认同步 PC 画质与线程选项，以及远程一键安装/更新 NAS 运行组件（FFmpeg / yt-dlp / N_m3u8DL-RE / Kelpie）。
 
 ## 界面预览
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/desktop-draft.png" alt="添加任务 PC / NAS 一键切换" />
-      <br /><sub><b>添加任务 · PC / NAS 一键切换与视频解析</b></sub>
+      <img src="docs/images/docker-webui.png" alt="Docker 全屏 MD3 WebUI" />
+      <br /><sub><b>Docker 全屏 WebUI · 可折叠侧栏与视频在线播放</b></sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/desktop-settings.png" alt="原生 NAS 设置与一键配对" />
-      <br /><sub><b>原生「NAS 设置」· 局域网发现与一键配对</b></sub>
+      <img src="docs/images/desktop-draft.png" alt="多机添加任务与裁切预览" />
+      <br /><sub><b>添加任务 · PC / 多 NAS 一键切换与片段裁切</b></sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/desktop-runtimes.png" alt="PC 设置同步与远程运行组件管理" />
-      <br /><sub><b>PC 设置自动同步与远程运行组件管理</b></sub>
+      <img src="docs/images/desktop-settings.png" alt="多机管理与 Tailscale / EasyTier 自动发现" />
+      <br /><sub><b>多服务器管理 · LAN / Tailscale / EasyTier 自动发现</b></sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/fnos-webui.png" alt="飞牛 fnOS 原生 MD3 WebUI" />
+      <img src="docs/images/fnos-webui.png" alt="飞牛 fnOS 桌面与移动端 MD3 WebUI" />
       <br /><sub><b>飞牛 fnOS 原生 MD3 WebUI（桌面端 & 移动端）</b></sub>
     </td>
   </tr>
 </table>
 
-## 下载与安装
+## 下载与部署
 
-前往 [Releases](https://github.com/SaKuraSamui/Ghost-Downloader-for-fnOS/releases) 下载对应产物：
+### 1. Docker 部署（全 NAS 推荐）
+
+下载仓库根目录的 [`docker-compose.yml`](docker-compose.yml)，按需修改挂载目录与可选登录凭据（`GD_USERNAME` / `GD_PASSWORD`）后启动：
+
+```bash
+docker compose up -d
+```
+
+* 默认端口：`8080`（WebUI 管理界面，支持单端口复用 Peer Link）、`14371`（桌面端直连）、`6800`（可选 Aria2 RPC）。
+* 核心卷挂载：`./config:/config`（配置、任务记录与运行组件）、`./downloads:/downloads`（下载目录，可在 `GD_DOWNLOAD_ROOTS` 中配置多目录）。
+
+### 2. 飞牛 fnOS 原生安装
+
+前往 [Releases](https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases) 下载对应 `.fpk`，在飞牛「应用中心 -> 手动安装」上传并授权下载目录即可：
 
 | 文件 | 适用场景 | 说明 |
 | :--- | :--- | :--- |
 | `com.xychr.ghostdownloader-4.7.1-online.fpk` | 飞牛 NAS（在线版） | 轻量安装包，按需在线安装 FFmpeg / yt-dlp / N_m3u8DL-RE / Kelpie |
 | `com.xychr.ghostdownloader-4.7.1-offline.fpk` | 飞牛 NAS（离线版） | 内置全套 Linux x86_64 运行组件，无外网环境开箱即用 |
-| `fnos_pack.zip` | PC 桌面端（可选） | 官方 Ghost Downloader 3 零侵入互联功能包 |
 
-1. **安装 NAS 端**：在飞牛「应用中心 -> 手动安装」上传在线版或离线版 `.fpk`，按向导授权下载目录即可使用。
-2. **一键安装桌面端功能包**（需官方 Ghost Downloader 3，安装后重启生效）：
-   * **Windows (PowerShell)**：
-     ```powershell
-     irm https://raw.githubusercontent.com/SaKuraSamui/Ghost-Downloader-for-fnOS/main/scripts/install_fnos_pack.ps1 | iex
-     ```
-   * **macOS / Linux**：
-     ```bash
-     curl -fsSL https://raw.githubusercontent.com/SaKuraSamui/Ghost-Downloader-for-fnOS/main/scripts/install_fnos_pack.sh | bash
-     ```
-   * 便携版或手动安装：解压 `fnos_pack.zip` 至 `<数据目录>/features/fnos_pack/`（Windows 便携版为 `<安装目录>\GhostDownloader\features\fnos_pack\`）。
-3. **配对连接**：打开侧边栏「NAS 设置」-> 扫描局域网 -> 一键发起配对（或在飞牛 WebUI 设置页复制 Token 填入，默认互联端口 `14371`）。
+### 3. 桌面端多机互联功能包（`fnos_pack`）
+
+需官方 Ghost Downloader 3（`v4.6.0+`），运行一键命令后重启桌面端生效：
+
+* **Windows (PowerShell)**：
+  ```powershell
+  irm https://raw.githubusercontent.com/SaKuraSamui/Ghost-Downloader-for-NAS/main/scripts/install_fnos_pack.ps1 | iex
+  ```
+* **macOS / Linux**：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/SaKuraSamui/Ghost-Downloader-for-NAS/main/scripts/install_fnos_pack.sh | bash
+  ```
+* **快速上手**：重启后点击左侧栏「NAS 设置」-> 添加服务器并扫描局域网 / Tailscale / EasyTier（或粘贴 `https://...` 反代地址）-> 一键配对或填入 Token 即可同时管理多台 NAS。
 
 ## 源码构建
 

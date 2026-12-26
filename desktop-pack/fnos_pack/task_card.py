@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
     Action,
@@ -58,18 +58,42 @@ def _iconForFileName(name: str) -> FluentIcon:
 
 
 class NasBadgeWidget(QWidget):
-    """Compact 18x18 NAS icon badge placed immediately after the filename."""
+    """Compact 18x18 cloud icon badge (single-server) or 18px pill with server name (multi-server)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._serverLabel = ""
+        self._displayText = ""
+        self._badgeFont = QFont(self.font())
+        self._badgeFont.setPixelSize(11)
         self.setFixedSize(18, 18)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.installEventFilter(ToolTipFilter(self))
 
+    def setServerLabel(self, label: str) -> None:
+        clean = str(label or "").strip()
+        if clean == self._serverLabel:
+            return
+        self._serverLabel = clean
+        if not clean:
+            self._displayText = ""
+            self.setFixedSize(18, 18)
+        else:
+            fm = QFontMetrics(self._badgeFont)
+            self._displayText = fm.elidedText(clean, Qt.TextElideMode.ElideRight, 96)
+            textWidth = fm.horizontalAdvance(self._displayText)
+            self.setFixedSize(4 + 12 + 3 + textWidth + 5, 18)
+        self.update()
+
+    def serverLabel(self) -> str:
+        return self._serverLabel
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHints(
-            QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
+            QPainter.RenderHint.Antialiasing
+            | QPainter.RenderHint.SmoothPixmapTransform
+            | QPainter.RenderHint.TextAntialiasing
         )
         accent = themeColor()
         bg = QColor(accent.red(), accent.green(), accent.blue(), 42 if isDarkTheme() else 28)
@@ -77,8 +101,17 @@ class NasBadgeWidget(QWidget):
         painter.setBrush(bg)
         painter.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 4.0, 4.0)
 
-        iconRect = QRectF(3.0, 3.0, 12.0, 12.0)
+        if not self._displayText:
+            iconRect = QRectF(3.0, 3.0, 12.0, 12.0)
+            FluentIcon.CLOUD.render(painter, iconRect.toRect(), fill=accent.name())
+            return
+
+        iconRect = QRectF(4.0, 3.0, 12.0, 12.0)
         FluentIcon.CLOUD.render(painter, iconRect.toRect(), fill=accent.name())
+        painter.setFont(self._badgeFont)
+        painter.setPen(accent)
+        textRect = QRectF(19.0, 0.0, max(0.0, self.width() - 24.0), float(self.height()))
+        painter.drawText(textRect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._displayText)
 
 
 class NasTaskCard(TaskCard):
@@ -158,12 +191,28 @@ class NasTaskCard(TaskCard):
                 btn.setEnabled(False)
 
     def _refreshNasBadge(self) -> None:
-        hostLabel = getattr(self._task, "nasHostname", "") or getattr(self._task, "nasHost", "") or "飞牛 NAS"
+        pack, _ = self._resolvePackAndClient()
+        cluster = getattr(pack, "cluster", None) if pack is not None else None
+        isMulti = bool(cluster is not None and getattr(cluster, "isMultiServer", False))
+
+        serverName = (
+            getattr(self._task, "serverName", "")
+            or getattr(self._task, "nasHostname", "")
+            or getattr(self._task, "nasHost", "")
+            or "NAS"
+        )
+        self.nasBadge.setServerLabel(serverName if isMulti else "")
+
+        client = self._resolveClient()
+        endpoint = getattr(client, "endpoint", None) if client is not None else None
+        addr = getattr(endpoint, "baseUrl", "") if endpoint is not None else getattr(self._task, "nasHost", "")
         remotePath = getattr(self._task, "remotePath", "") or str(getattr(self._task, "outputFolder", "") or "")
+
+        header = f"NAS · {serverName}" + (f" ({addr})" if addr and addr != serverName else "")
         if remotePath:
-            tip = self.tr("飞牛 NAS · {0}\n保存路径: {1}").format(hostLabel, remotePath)
+            tip = self.tr("{0}\n保存路径: {1}").format(header, remotePath)
         else:
-            tip = self.tr("飞牛 NAS · {0}").format(hostLabel)
+            tip = header
         self.nasBadge.setToolTip(tip)
 
     def _ensureProgressBarKind(self) -> None:
@@ -251,11 +300,19 @@ class NasTaskCard(TaskCard):
         if pack is None:
             packMap = getattr(self._featureService, "_packByPackId", None)
             pack = packMap.get("fnos_pack") if isinstance(packMap, dict) else None
-        client = getattr(pack, "client", None) if pack is not None else None
-        return pack, client
+        if pack is None:
+            return None, None
+        cluster = getattr(pack, "cluster", None)
+        serverId = str(getattr(self._task, "serverId", "") or "").strip()
+        if cluster is not None:
+            client = cluster.clientById(serverId) if serverId else None
+            if client is None:
+                client = cluster.activeClient
+            return pack, client
+        return pack, getattr(pack, "client", None)
 
     def _submitClientCall(self, coro) -> None:
-        _, client = self._resolvePackAndClient()
+        client = self._resolveClient()
         if client is not None and hasattr(client, "runAsync"):
             client.runAsync(coro, owner=self)
 
@@ -283,9 +340,14 @@ class NasTaskCard(TaskCard):
             self._submitClientCall(client.resumeTask(remoteId))
 
     def _onDeleteClicked(self) -> None:
+        serverLabel = (
+            getattr(self._task, "serverName", "")
+            or getattr(self._task, "nasHostname", "")
+            or "NAS"
+        )
         dialog = MessageBox(
             self.tr("删除 NAS 任务"),
-            self.tr("确定要删除飞牛 NAS 上的任务「{0}」吗？").format(self._task.name),
+            self.tr("确定要删除 {0} 上的任务「{1}」吗？").format(serverLabel, self._task.name),
             self.window(),
         )
         deleteFiles = CheckBox(self.tr("同时删除 NAS 上已下载的文件"))
@@ -298,7 +360,7 @@ class NasTaskCard(TaskCard):
             if proxy is not None:
                 proxy.delete(self._task, shouldDelete)
             else:
-                _, client = self._resolvePackAndClient()
+                client = self._resolveClient()
                 remoteId = getattr(self._task, "remoteId", "")
                 if client is not None and remoteId:
                     self._submitClientCall(client.deleteTask(remoteId, deleteFile=shouldDelete))
@@ -309,39 +371,69 @@ class NasTaskCard(TaskCard):
         if proxy is not None:
             proxy.redownload(self._task)
             return
-        _, client = self._resolvePackAndClient()
+        client = self._resolveClient()
         remoteId = getattr(self._task, "remoteId", "")
         if client is not None and remoteId:
             self._submitClientCall(client.redownloadTask(remoteId))
 
     def _resolveClient(self):
+        pack, client = self._resolvePackAndClient()
+        if client is not None:
+            return client
         proxy = self._resolveActionService()
         if proxy is not None:
-            client = getattr(proxy, "nasClient", None) or getattr(proxy, "_nasClient", None)
-            if client is not None:
-                return client
-        _, client = self._resolvePackAndClient()
-        return client
+            serverId = str(getattr(self._task, "serverId", "") or "").strip()
+            cluster = getattr(proxy, "_cluster", None) or getattr(proxy, "nasCluster", None)
+            if cluster is not None and hasattr(cluster, "clientById"):
+                found = cluster.clientById(serverId) if serverId else None
+                if found is not None:
+                    return found
+                return getattr(cluster, "activeClient", None)
+            return getattr(proxy, "nasClient", None) or getattr(proxy, "_nasClient", None)
+        return None
+
+    def _withStreamToken(self, callback) -> None:
+        client = self._resolveClient()
+        remoteId = getattr(self._task, "remoteId", "")
+        if client is None or not remoteId:
+            return
+        fetchFn = getattr(client, "fetchStreamToken", None)
+        runAsync = getattr(client, "runAsync", None)
+        if callable(fetchFn) and callable(runAsync):
+            runAsync(
+                fetchFn(remoteId),
+                done=lambda st: callback(client, remoteId, st if isinstance(st, str) and st else None),
+                failed=lambda _: callback(client, remoteId, None),
+                owner=self,
+            )
+        else:
+            callback(client, remoteId, None)
+
+    @staticmethod
+    def _buildClientUrl(client, attr: str, remoteId: str, streamToken: str | None) -> str:
+        fn = getattr(client, attr, None)
+        if not callable(fn):
+            return ""
+        try:
+            return str(fn(remoteId, streamToken=streamToken) or "")
+        except TypeError:
+            return str(fn(remoteId) or "")
 
     def _onPlayClicked(self) -> None:
-        client = self._resolveClient()
-        remoteId = getattr(self._task, "remoteId", "")
-        if client is None or not remoteId:
-            return
-        playerUrlFn = getattr(client, "playerUrl", None)
-        url = playerUrlFn(remoteId) if callable(playerUrlFn) else ""
-        if url:
-            QDesktopServices.openUrl(QUrl(url))
+        def _open(client, remoteId: str, st: str | None) -> None:
+            url = self._buildClientUrl(client, "playerUrl", remoteId, st)
+            if url:
+                QDesktopServices.openUrl(QUrl(url))
+
+        self._withStreamToken(_open)
 
     def _onCopyStreamUrlClicked(self) -> None:
-        client = self._resolveClient()
-        remoteId = getattr(self._task, "remoteId", "")
-        if client is None or not remoteId:
-            return
-        streamUrlFn = getattr(client, "streamUrl", None)
-        url = streamUrlFn(remoteId) if callable(streamUrlFn) else ""
-        if url:
-            self._copyText(url)
+        def _copy(client, remoteId: str, st: str | None) -> None:
+            url = self._buildClientUrl(client, "streamUrl", remoteId, st)
+            if url:
+                self._copyText(url)
+
+        self._withStreamToken(_copy)
 
     def _customPlayerPath(self) -> str:
         pack, _ = self._resolvePackAndClient()
@@ -356,24 +448,22 @@ class NasTaskCard(TaskCard):
     def _launchExternalPlayer(self, playerPath: str, playerName: str) -> None:
         from .client import launchExternalPlayer
 
-        client = self._resolveClient()
-        remoteId = getattr(self._task, "remoteId", "")
-        if client is None or not remoteId:
-            return
-        streamUrlFn = getattr(client, "streamUrl", None)
-        url = streamUrlFn(remoteId) if callable(streamUrlFn) else ""
-        if not url:
-            return
-        try:
-            launchExternalPlayer(playerPath, url)
-        except Exception as exc:
-            InfoBar.error(
-                self.tr("无法启动 {0}").format(playerName),
-                str(exc),
-                duration=4000,
-                position=InfoBarPosition.BOTTOM_RIGHT,
-                parent=self.window(),
-            )
+        def _launch(client, remoteId: str, st: str | None) -> None:
+            url = self._buildClientUrl(client, "streamUrl", remoteId, st)
+            if not url:
+                return
+            try:
+                launchExternalPlayer(playerPath, url)
+            except Exception as exc:
+                InfoBar.error(
+                    self.tr("无法启动 {0}").format(playerName),
+                    str(exc),
+                    duration=4000,
+                    position=InfoBarPosition.BOTTOM_RIGHT,
+                    parent=self.window(),
+                )
+
+        self._withStreamToken(_launch)
 
     def _schedulePickCustomPlayer(self) -> None:
         """Defer native QFileDialog until RoundMenu fully closes and releases popup grab."""
@@ -410,25 +500,37 @@ class NasTaskCard(TaskCard):
 
             if client is None or not remoteId:
                 return
-            streamUrlFn = getattr(client, "streamUrl", None)
-            url = streamUrlFn(remoteId) if callable(streamUrlFn) else ""
-            if not url:
-                return
-            from .client import launchExternalPlayer
-            try:
-                launchExternalPlayer(chosen, url)
-            except Exception as exc:
+
+            def _doLaunch(st: str | None) -> None:
+                url = NasTaskCard._buildClientUrl(client, "streamUrl", remoteId, st)
+                if not url:
+                    return
+                from .client import launchExternalPlayer
                 try:
-                    if dialogParent is not None:
-                        InfoBar.error(
-                            f"无法启动 {Path(chosen).stem or chosen}",
-                            str(exc),
-                            duration=4000,
-                            position=InfoBarPosition.BOTTOM_RIGHT,
-                            parent=dialogParent,
-                        )
-                except RuntimeError:
-                    pass
+                    launchExternalPlayer(chosen, url)
+                except Exception as exc:
+                    try:
+                        if dialogParent is not None:
+                            InfoBar.error(
+                                f"无法启动 {Path(chosen).stem or chosen}",
+                                str(exc),
+                                duration=4000,
+                                position=InfoBarPosition.BOTTOM_RIGHT,
+                                parent=dialogParent,
+                            )
+                    except RuntimeError:
+                        pass
+
+            fetchFn = getattr(client, "fetchStreamToken", None)
+            runAsync = getattr(client, "runAsync", None)
+            if callable(fetchFn) and callable(runAsync):
+                runAsync(
+                    fetchFn(remoteId),
+                    done=lambda st: _doLaunch(st if isinstance(st, str) and st else None),
+                    failed=lambda _: _doLaunch(None),
+                )
+            else:
+                _doLaunch(None)
 
         QTimer.singleShot(0, _openDialog)
 
