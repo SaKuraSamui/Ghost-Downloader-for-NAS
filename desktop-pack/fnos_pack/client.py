@@ -658,6 +658,8 @@ class NasClient(QObject):
         self._runner = runner
 
         self._isConnected = False
+        self._isConnecting = False
+        self._isReconnecting = False
         self._statusText = "未连接"
         self._tasksById: dict[str, NasTask] = {}
         self._taskOrder: list[str] = []
@@ -673,6 +675,7 @@ class NasClient(QObject):
         self._wsTask: asyncio.Task | None = None
         self._wsWorkId: str | None = None
         self._shouldReconnect = False
+        self._connGen = 0
         self._pendingRpcs: dict[str, asyncio.Future[Any]] = {}
 
     # ── properties ──
@@ -680,6 +683,18 @@ class NasClient(QObject):
     @property
     def isConnected(self) -> bool:
         return self._isConnected
+
+    @property
+    def isConnecting(self) -> bool:
+        return self._isConnecting
+
+    @property
+    def isReconnecting(self) -> bool:
+        return self._isReconnecting
+
+    @property
+    def hasCredentials(self) -> bool:
+        return bool(self.host and str(self._config.token.value or "").strip())
 
     @property
     def statusText(self) -> str:
@@ -767,9 +782,23 @@ class NasClient(QObject):
         else:
             signal.emit(*args)
 
-    def _setConnectionState(self, connected: bool, statusText: str) -> None:
-        changed = (connected != self._isConnected) or (statusText != self._statusText)
+    def _setConnectionState(
+        self,
+        connected: bool,
+        statusText: str,
+        *,
+        connecting: bool = False,
+        reconnecting: bool = False,
+    ) -> None:
+        changed = (
+            (connected != self._isConnected)
+            or (connecting != self._isConnecting)
+            or (reconnecting != self._isReconnecting)
+            or (statusText != self._statusText)
+        )
         self._isConnected = connected
+        self._isConnecting = connecting
+        self._isReconnecting = reconnecting
         self._statusText = statusText
         if changed:
             self._emitSignal(self.connectionChanged, connected, statusText)
@@ -866,32 +895,86 @@ class NasClient(QObject):
                     token=token,
                     hostname=hostname,
                 )
-            await self.connect()
+            await self.connect(
+                host=cleanHost,
+                port=cleanPort,
+                token=token,
+                hostname=hostname,
+            )
         return result
 
     # ── WebSocket lifecycle ──
 
-    async def connect(self) -> None:
-        """Start persistent Peer Link WebSocket connection with exponential backoff."""
-        host = self.host
-        token = str(self._config.token.value or "").strip()
-        if not host:
-            self._setConnectionState(False, "未配置 NAS 地址")
+    _RECONNECT_DELAYS: tuple[int, ...] = (3, 5, 10, 15, 30)
+
+    @staticmethod
+    def _formatConnectError(exc: BaseException) -> str:
+        if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+            return "连接超时"
+        if isinstance(exc, ConnectionRefusedError):
+            return "连接被拒绝"
+        if isinstance(exc, socket.gaierror):
+            return "地址无法解析"
+        if isinstance(exc, OSError):
+            return "主机不可达"
+        msg = str(exc).strip()
+        return msg or type(exc).__name__
+
+    async def connect(
+        self,
+        *,
+        host: str | None = None,
+        port: int | None = None,
+        token: str | None = None,
+        hostname: str | None = None,
+    ) -> None:
+        """Start persistent Peer Link WebSocket connection, cancelling any prior attempt immediately."""
+        targetHost = (host if host is not None else self.host).strip()
+        targetPort = int(port if port is not None else self.port)
+        targetToken = (token if token is not None else str(self._config.token.value or "")).strip()
+        targetHostname = (hostname if hostname is not None else self.hostname).strip()
+
+        self._connGen += 1
+        gen = self._connGen
+
+        if not targetHost:
+            self._shouldReconnect = False
+            await self._stopWsLoop(clearTasks=False)
+            self._setConnectionState(False, "未配置 NAS 连接", connecting=False, reconnecting=False)
             return
-        if not token:
-            self._setConnectionState(False, "未配置配对 Token")
+        if not targetToken:
+            self._shouldReconnect = False
+            await self._stopWsLoop(clearTasks=False)
+            self._setConnectionState(False, "未配置配对 Token", connecting=False, reconnecting=False)
             return
 
         await self._stopWsLoop(clearTasks=False)
+        if gen != self._connGen:
+            return
+
         self._shouldReconnect = True
-        self._setConnectionState(False, f"正在连接 {self.hostname or host}...")
-        self._wsTask = asyncio.get_running_loop().create_task(self._wsLoop())
+        self._setConnectionState(
+            False,
+            f"正在连接 {targetHost}:{targetPort}...",
+            connecting=True,
+            reconnecting=False,
+        )
+        self._wsTask = asyncio.get_running_loop().create_task(
+            self._wsLoop(
+                gen,
+                overrideHost=targetHost if host is not None else None,
+                overridePort=targetPort if port is not None else None,
+                overrideToken=targetToken if token is not None else None,
+                overrideHostname=targetHostname if hostname is not None else None,
+            )
+        )
 
     async def disconnect(self) -> None:
         """Close Peer Link WebSocket connection and stop auto-reconnect."""
+        self._connGen += 1
         self._shouldReconnect = False
         await self._stopWsLoop(clearTasks=True)
-        self._setConnectionState(False, "未连接")
+        self._setConnectionState(False, "已断开连接", connecting=False, reconnecting=False)
 
     async def _stopWsLoop(self, *, clearTasks: bool) -> None:
         ws = self._ws
@@ -925,35 +1008,68 @@ class NasClient(QObject):
             self._emitSignal(self.remotePackSettingsChanged, {})
             self._emitSignal(self.runtimesChanged, [])
 
-    async def _wsLoop(self) -> None:
-        delay = 1.0
-        maxDelay = 30.0
-        while self._shouldReconnect:
-            host = self.host
-            port = self.port
-            token = str(self._config.token.value or "").strip()
+    async def _wsLoop(
+        self,
+        gen: int,
+        *,
+        overrideHost: str | None = None,
+        overridePort: int | None = None,
+        overrideToken: str | None = None,
+        overrideHostname: str | None = None,
+    ) -> None:
+        backoffIdx = 0
+        attempt = 0
+
+        while self._shouldReconnect and gen == self._connGen:
+            host = (overrideHost if overrideHost is not None else self.host).strip()
+            port = int(overridePort if overridePort is not None else self.port)
+            token = (overrideToken if overrideToken is not None else str(self._config.token.value or "")).strip()
+            displayName = (overrideHostname if overrideHostname is not None else self.hostname).strip() or host
+
             if not host or not token:
-                self._setConnectionState(False, "未配置 NAS 连接信息")
+                if gen == self._connGen:
+                    self._shouldReconnect = False
+                    self._setConnectionState(False, "未配置 NAS 连接", connecting=False, reconnecting=False)
                 return
+
+            if attempt > 0 and gen == self._connGen:
+                self._setConnectionState(
+                    False,
+                    f"正在重连 {host}:{port}...",
+                    connecting=True,
+                    reconnecting=False,
+                )
+            attempt += 1
 
             clientName = urllib.parse.quote(socket.gethostname() or "Ghost Downloader PC", safe="")
             wsPath = f"/bridge?clientName={clientName}"
             ws: _SimpleWsClient | None = None
+            wasConnected = False
+            failReason = ""
+
             try:
                 ws = await _SimpleWsClient.connect(
                     host,
                     port,
                     wsPath,
                     headers={"Authorization": f"Bearer {token}"},
-                    openTimeout=10.0,
+                    openTimeout=5.0,
                     maxSize=4 * 1024 * 1024,
                     pingInterval=20.0,
                 )
+                if gen != self._connGen:
+                    await ws.close()
+                    return
                 self._ws = ws
-                delay = 1.0
-                self._setConnectionState(True, f"已连接 {self.hostname or host}")
+                wasConnected = True
+                backoffIdx = 0
+                # Once connected, stop using initial pairing overrides so future config edits take effect
+                overrideHost = overridePort = overrideToken = overrideHostname = None
+                self._setConnectionState(True, f"已连接 {displayName}", connecting=False, reconnecting=False)
                 asyncio.create_task(self._safeInitialPull())
                 async for rawMsg in ws:
+                    if gen != self._connGen:
+                        break
                     if isinstance(rawMsg, bytes):
                         rawMsg = rawMsg.decode("utf-8", errors="ignore")
                     self._handleWsMessage(rawMsg)
@@ -961,28 +1077,43 @@ class NasClient(QObject):
                 break
             except _WsAuthError as exc:
                 logger.warning("fnOS Peer Link WS auth failed: {}", repr(exc))
-                self._shouldReconnect = False
-                self._setConnectionState(
-                    False,
-                    "Token 无效或未配对，请点击「一键发起配对」或填入飞牛 WebUI 中的 Token",
-                )
+                if gen == self._connGen:
+                    self._shouldReconnect = False
+                    self._setConnectionState(
+                        False,
+                        "Token 无效或已失效，请重新配对或更新 Token",
+                        connecting=False,
+                        reconnecting=False,
+                    )
                 return
             except Exception as exc:
-                logger.warning("fnOS Peer Link WS disconnected: {}", repr(exc))
+                failReason = self._formatConnectError(exc)
+                logger.warning("fnOS Peer Link WS error (wasConnected={}): {}", wasConnected, repr(exc))
             finally:
                 if ws is not None:
                     await ws.close()
-                self._ws = None
-                self._failPendingRpcs(ConnectionError("与 NAS 的连接已断开"))
+                if gen == self._connGen:
+                    self._ws = None
+                    self._failPendingRpcs(ConnectionError("与 NAS 的连接已断开"))
 
-            if not self._shouldReconnect:
+            if not self._shouldReconnect or gen != self._connGen:
                 break
-            self._setConnectionState(False, f"连接断开，{int(delay)}s 后重连...")
+
+            if wasConnected:
+                backoffIdx = 0
+                delay = self._RECONNECT_DELAYS[0]
+                statusMsg = f"与 {displayName} 连接中断，{delay}s 后重连..."
+            else:
+                delay = self._RECONNECT_DELAYS[min(backoffIdx, len(self._RECONNECT_DELAYS) - 1)]
+                backoffIdx = min(backoffIdx + 1, len(self._RECONNECT_DELAYS) - 1)
+                reasonText = f"（{failReason}）" if failReason else ""
+                statusMsg = f"无法连接到 {host}:{port}{reasonText}，{delay}s 后重试"
+
+            self._setConnectionState(False, statusMsg, connecting=False, reconnecting=True)
             try:
                 await asyncio.sleep(delay)
             except asyncio.CancelledError:
                 break
-            delay = min(delay * 2.0, maxDelay)
 
     async def _safeInitialPull(self) -> None:
         try:

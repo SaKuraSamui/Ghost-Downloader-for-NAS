@@ -365,7 +365,8 @@ class _RemoteRuntimeCard(SettingCard):
         self._onUninstall = onUninstall
 
         title = self._formatTitle(runtime)
-        super().__init__(_runtimeIcon(runtime), title, "", parent)
+        super().__init__(_runtimeIcon(runtime), title, " ", parent)
+        self.setFixedHeight(70)
 
         self._actionsWidget = QWidget(self)
         actionsLayout = QHBoxLayout(self._actionsWidget)
@@ -932,6 +933,8 @@ class NasSettingPage(QWidget):
         self.defaultFolderCard.setContent(folder or self.tr("未设置（将使用 NAS 默认共享目录）"))
 
     def _refreshConnectionBanner(self, connected: bool, statusText: str) -> None:
+        isConnecting = bool(getattr(self._client, "isConnecting", False))
+        isReconnecting = bool(getattr(self._client, "isReconnecting", False))
         if connected:
             name = (
                 getattr(self._client, "hostname", "")
@@ -943,6 +946,16 @@ class NasSettingPage(QWidget):
             self.statusCard.setTitle(self.tr("已连接到 {0}").format(name))
             self.statusCard.setContent(f"{host}:{port}" + (f" · {statusText}" if statusText else ""))
             self.connectButton.setText(self.tr("断开连接"))
+        elif isConnecting:
+            host = str(self._config.host.value or "")
+            port = int(self._config.port.value or 14371)
+            self.statusCard.setTitle(self.tr("正在连接飞牛 NAS..."))
+            self.statusCard.setContent(statusText or f"{host}:{port}")
+            self.connectButton.setText(self.tr("停止连接"))
+        elif isReconnecting:
+            self.statusCard.setTitle(self.tr("连接失败，等待重连"))
+            self.statusCard.setContent(statusText or self.tr("正在等待自动重试"))
+            self.connectButton.setText(self.tr("立即重试"))
         else:
             self.statusCard.setTitle(self.tr("未连接到飞牛 NAS"))
             self.statusCard.setContent(statusText or self.tr("配置 NAS 地址并完成配对后即可同步与远程下载"))
@@ -964,7 +977,7 @@ class NasSettingPage(QWidget):
             self._didAutoRefreshRuntimes = False
 
     def _onConnectClicked(self) -> None:
-        if self._client.isConnected:
+        if self._client.isConnected or bool(getattr(self._client, "isConnecting", False)):
             self._client.runAsync(self._client.disconnect(), owner=self)
             return
         self._saveHost()

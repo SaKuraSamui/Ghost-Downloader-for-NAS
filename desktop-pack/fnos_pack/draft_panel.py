@@ -42,7 +42,7 @@ from qfluentwidgets import (
 from app.config.cfg import cfg
 from app.format import toReadableSize
 from app.view.cards.draft_cards import FailedDraftCard
-from app.view.components.labels import EditableLabel
+from app.view.components.labels import EditableLabel, ElidedLabel
 from app.view.components.range_slider import RangeSlider
 from app.view.components.track_bar import MenuTrackButton, TrackButton
 
@@ -240,26 +240,46 @@ class _MultiSelectTrackButton(TrackButton):
 
 
 class _NasDisconnectedRow(QWidget):
-    """Compact 35px prompt row inside native DraftCardGroup when NAS is disconnected."""
+    """Clean 46px prompt row inside native DraftCardGroup when NAS is disconnected."""
 
     openSettingsRequested = Signal()
+    reconnectRequested = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        statusText: str = "",
+        *,
+        canReconnect: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
-        self.setFixedHeight(35)
+        self.setFixedHeight(46)
+
         icon = IconWidget(FluentIcon.CLOUD, self)
         icon.setFixedSize(16, 16)
-        label = BodyLabel(self.tr("尚未连接到飞牛 NAS，请先完成配对与连接"), self)
-        btn = PrimaryPushButton(FluentIcon.SETTING, self.tr("前往 NAS 设置"), self)
-        btn.setFixedHeight(26)
-        btn.clicked.connect(self.openSettingsRequested.emit)
+
+        text = statusText.strip() if statusText and statusText.strip() and statusText.strip() != "未连接" else (
+            self.tr("尚未连接到飞牛 NAS，请先完成配对与连接")
+        )
+        label = ElidedLabel(text, self)
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 2, 10, 2)
-        layout.setSpacing(12)
-        layout.addWidget(icon)
-        layout.addWidget(label, 1)
-        layout.addWidget(btn)
+        layout.setContentsMargins(12, 6, 12, 6)
+        layout.setSpacing(10)
+        layout.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(label, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        if canReconnect:
+            retryBtn = PushButton(FluentIcon.SYNC, self.tr("立即重连"), self)
+            retryBtn.setFixedHeight(32)
+            retryBtn.clicked.connect(self.reconnectRequested.emit)
+            layout.addWidget(retryBtn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        settingsBtn = PrimaryPushButton(FluentIcon.SETTING, self.tr("前往 NAS 设置"), self)
+        settingsBtn.setFixedHeight(32)
+        settingsBtn.clicked.connect(self.openSettingsRequested.emit)
+        layout.addWidget(settingsBtn, 0, Qt.AlignmentFlag.AlignVCenter)
 
     def paintEvent(self, e) -> None:
         painter = QPainter(self)
@@ -782,9 +802,11 @@ class NasDraftController(QObject):
             self._applyNasOptionsEnabled(True)
 
             if prevMode == "nas":
-                if self._picker is not None and self._savedPcFolder:
-                    with QSignalBlocker(self._picker.lineEdit):
-                        self._picker.setPath(self._savedPcFolder)
+                if self._picker is not None:
+                    self._picker.lineEdit.setPlaceholderText("")
+                    if self._savedPcFolder:
+                        with QSignalBlocker(self._picker.lineEdit):
+                            self._picker.setPath(self._savedPcFolder)
                 if self._slider is not None:
                     self._setSliderSilently(self._savedPcSubworker)
 
@@ -866,10 +888,26 @@ class NasDraftController(QObject):
 
     def _renderNasDisconnected(self) -> None:
         self._clearDraftGroup()
-        row = _NasDisconnectedRow(self._dialog.draftGroup.scrollWidget)
+        if self._picker is not None:
+            lastNas = str(self._config.lastNasFolder.value or "").strip()
+            self._picker.lineEdit.setPlaceholderText(self.tr("未连接 NAS"))
+            with QSignalBlocker(self._picker.lineEdit):
+                self._picker.setPath(lastNas)
+
+        hasCreds = bool(str(self._config.host.value or "").strip() and str(self._config.token.value or "").strip())
+        statusText = str(getattr(self._client, "statusText", "") or "")
+        row = _NasDisconnectedRow(
+            statusText=statusText,
+            canReconnect=hasCreds,
+            parent=self._dialog.draftGroup.scrollWidget,
+        )
         row.openSettingsRequested.connect(self._onOpenNasSettings)
+        row.reconnectRequested.connect(self._onReconnectNas)
         self._dialog.draftGroup.addCard("__nas_disconnected__", row)
         self._dialog.draftGroup.updateStats(0, 0, 0)
+
+    def _onReconnectNas(self) -> None:
+        self._client.runAsync(self._client.connect(), owner=self)
 
     def _renderNasDraft(self, draftState: dict[str, Any]) -> None:
         if self._mode != "nas":
