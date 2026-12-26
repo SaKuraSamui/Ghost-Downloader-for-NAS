@@ -367,13 +367,19 @@ class _RemoteRuntimeCard(SettingCard):
         title = self._formatTitle(runtime)
         super().__init__(_runtimeIcon(runtime), title, "", parent)
 
-        self.installButton = InstallButton(self)
-        self.deleteButton = ToolButton(FluentIcon.DELETE, self)
+        self._actionsWidget = QWidget(self)
+        actionsLayout = QHBoxLayout(self._actionsWidget)
+        actionsLayout.setContentsMargins(0, 0, 0, 0)
+        actionsLayout.setSpacing(8)
+
+        self.installButton = InstallButton(self._actionsWidget)
+        self.deleteButton = ToolButton(FluentIcon.DELETE, self._actionsWidget)
         self.deleteButton.setToolTip(self.tr("卸载"))
         self.deleteButton.installEventFilter(ToolTipFilter(self.deleteButton))
 
-        addCardWidget(self, self.installButton, spacing=8)
-        addCardWidget(self, self.deleteButton, spacing=8)
+        actionsLayout.addWidget(self.installButton)
+        actionsLayout.addWidget(self.deleteButton)
+        addCardWidget(self, self._actionsWidget)
 
         self.installButton.clicked.connect(self._onInstallButtonClicked)
         self.deleteButton.clicked.connect(self._onDeleteButtonClicked)

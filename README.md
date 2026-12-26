@@ -15,6 +15,10 @@
 
 [下载发布版](https://github.com/SaKuraSamui/Ghost-Downloader-for-fnOS/releases) · [反馈问题](https://github.com/SaKuraSamui/Ghost-Downloader-for-fnOS/issues) · [上游项目](https://github.com/XiaoYouChR/Ghost-Downloader-3)
 
+<br />
+
+<img src="docs/images/desktop-tasks.png" alt="Ghost Downloader for fnOS 任务列表" width="100%" />
+
 </div>
 
 ## 特性
@@ -23,6 +27,31 @@
 * **全协议支持**：支持 HTTP、BitTorrent/磁力、FTP、M3U8/DASH、eD2k，以及 Bilibili、YouTube、GitHub、HuggingFace 等 13 个功能包与 Aria2 RPC。
 * **Material Design 3 WebUI**：自适应桌面端与移动端，支持画质/音轨/弹幕/字幕/片段裁切、共享目录浏览、在线播放与 PotPlayer 一键串流。
 * **桌面端零侵入互联（`fnos_pack`）**：添加任务窗口一键切换 PC / NAS，任务列表实时混排同步，侧边栏原生「NAS 设置」支持局域网发现、一键配对、PC 设置自动同步与远程组件管理。
+
+## 界面预览
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/desktop-draft.png" alt="添加任务 PC / NAS 一键切换" />
+      <br /><sub><b>添加任务 · PC / NAS 一键切换与视频解析</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/desktop-settings.png" alt="原生 NAS 设置与一键配对" />
+      <br /><sub><b>原生「NAS 设置」· 局域网发现与一键配对</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/desktop-runtimes.png" alt="PC 设置同步与远程运行组件管理" />
+      <br /><sub><b>PC 设置自动同步与远程运行组件管理</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/fnos-webui.png" alt="飞牛 fnOS 原生 MD3 WebUI" />
+      <br /><sub><b>飞牛 fnOS 原生 MD3 WebUI（桌面端 & 移动端）</b></sub>
+    </td>
+  </tr>
+</table>
 
 ## 下载与安装
 
