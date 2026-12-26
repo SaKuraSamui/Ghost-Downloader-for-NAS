@@ -64,7 +64,16 @@
 | `fnos_pack.zip` | PC 桌面端（可选） | 官方 Ghost Downloader 3 零侵入互联功能包 |
 
 1. **安装 NAS 端**：在飞牛「应用中心 -> 手动安装」上传在线版或离线版 `.fpk`，按向导授权下载目录即可使用。
-2. **安装桌面端功能包**：将 `fnos_pack.zip` 解压到 `%LOCALAPPDATA%\GhostDownloader\features\fnos_pack\`（便携版放至 `<安装目录>\GhostDownloader\features\fnos_pack\`），重启 Ghost Downloader 3。
+2. **一键安装桌面端功能包**（需官方 Ghost Downloader 3，安装后重启生效）：
+   * **Windows (PowerShell)**：
+     ```powershell
+     irm https://raw.githubusercontent.com/SaKuraSamui/Ghost-Downloader-for-fnOS/main/scripts/install_fnos_pack.ps1 | iex
+     ```
+   * **macOS / Linux**：
+     ```bash
+     curl -fsSL https://raw.githubusercontent.com/SaKuraSamui/Ghost-Downloader-for-fnOS/main/scripts/install_fnos_pack.sh | bash
+     ```
+   * 便携版或手动安装：解压 `fnos_pack.zip` 至 `<数据目录>/features/fnos_pack/`（Windows 便携版为 `<安装目录>\GhostDownloader\features\fnos_pack\`）。
 3. **配对连接**：打开侧边栏「NAS 设置」-> 扫描局域网 -> 一键发起配对（或在飞牛 WebUI 设置页复制 Token 填入，默认互联端口 `14371`）。
 
 ## 源码构建
