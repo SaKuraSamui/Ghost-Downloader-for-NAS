@@ -2371,6 +2371,49 @@ class NasCluster(QObject):
         elif self._order:
             self._activeServerId = self._order[0]
 
+    def reloadFromConfig(self) -> None:
+        """Reload server profiles from FnosConfig after PackConfig.load() (must run on Qt main thread)."""
+        loaded = self._config.loadServers()
+        newIds = [p.id for p in loaded]
+        newIdSet = set(newIds)
+
+        # Remove stale/placeholder profiles (e.g. early empty srv_default before PackConfig.load)
+        for oldId in list(self._order):
+            if oldId not in newIdSet:
+                self._order.remove(oldId)
+                self._profiles.pop(oldId, None)
+                oldClient = self._clients.pop(oldId, None)
+                if oldClient is not None:
+                    oldClient.setParent(None)
+                    oldClient.deleteLater()
+
+        # Reconcile loaded profiles in exact saved order without calling _persist()
+        self._order = []
+        for profile in loaded:
+            self._order.append(profile.id)
+            existingProfile = self._profiles.get(profile.id)
+            existingClient = self._clients.get(profile.id)
+            if existingProfile is not None and existingClient is not None:
+                for fieldName, val in profile.toDict().items():
+                    if fieldName != "id" and hasattr(existingProfile, fieldName):
+                        setattr(existingProfile, fieldName, val)
+                existingClient._remotePlatform = existingProfile.platform
+                existingClient._remoteServerId = existingProfile.serverId
+            else:
+                self._registerProfile(profile)
+
+        savedActive = str(self._config.activeServerId.value or "").strip()
+        if savedActive in self._profiles:
+            self._activeServerId = savedActive
+        elif self._order:
+            self._activeServerId = self._order[0]
+        else:
+            self._activeServerId = ""
+
+        self.serversChanged.emit()
+        if self._activeServerId:
+            self.activeServerChanged.emit(self._activeServerId)
+
     def _registerProfile(self, profile: ServerProfile) -> NasClient:
         self._profiles[profile.id] = profile
         if profile.id not in self._order:
@@ -2533,10 +2576,13 @@ class NasCluster(QObject):
     # ── cluster-wide async actions ──
 
     async def connectAllAuto(self) -> None:
-        for client in self.clients:
-            profile = client.profile
-            if profile is not None and profile.autoConnect and client.hasCredentials:
-                await client.connect()
+        coros = [
+            client.connect()
+            for client in self.clients
+            if client.profile is not None and client.profile.autoConnect and client.hasCredentials
+        ]
+        if coros:
+            await asyncio.gather(*coros, return_exceptions=True)
 
     async def disconnectAll(self) -> None:
         for client in self.clients:

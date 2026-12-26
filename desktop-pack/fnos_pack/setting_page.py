@@ -1286,14 +1286,33 @@ class NasSettingPage(QWidget):
             self._packUisLoaded = False
             self._didAutoRefreshRuntimes = False
 
+    def _saveCurrentForm(self) -> None:
+        name = self.nameEdit.text().strip()
+        url = self.hostEdit.text().strip()
+        token = self.tokenEdit.text().strip()
+        socks5 = self.socks5Edit.text().strip()
+        allowInsecureTls = bool(self.insecureTlsSwitch.isChecked())
+        autoConnect = bool(self.autoConnectSwitch.isChecked())
+        if self._cluster is not None:
+            self._updateActiveProfile(
+                name=name,
+                url=url,
+                token=token,
+                socks5Proxy=socks5,
+                allowInsecureTls=allowInsecureTls,
+                autoConnect=autoConnect,
+            )
+        else:
+            cfg.set(self._config.hostname, name)
+            cfg.set(self._config.host, url)
+            cfg.set(self._config.token, token)
+            cfg.set(self._config.autoConnect, autoConnect)
+
     def _onConnectClicked(self) -> None:
         if self._client.isConnected or bool(getattr(self._client, "isConnecting", False)):
             self._client.runAsync(self._client.disconnect(), owner=self)
             return
-        self._saveName()
-        self._saveHost()
-        self._saveToken()
-        self._saveSocks5()
+        self._saveCurrentForm()
         url = self.hostEdit.text().strip()
         if not url:
             InfoBar.warning(
@@ -1317,9 +1336,7 @@ class NasSettingPage(QWidget):
         )
 
     def _onPairClicked(self) -> None:
-        self._saveName()
-        self._saveHost()
-        self._saveSocks5()
+        self._saveCurrentForm()
         url = self.hostEdit.text().strip()
         if not url:
             InfoBar.warning(
@@ -1494,7 +1511,9 @@ class NasSettingPage(QWidget):
         url = self._deviceUrl(device)
         hostname = str(device.get("hostname") or "").strip()
         platform = str(device.get("platform") or "fnos").strip().lower()
-        serverId = str(device.get("serverId") or "").strip()
+        remoteServerId = str(device.get("serverId") or "").strip()
+        activeProf = self._activeProfile()
+        isBlankSlot = activeProf is not None and not str(activeProf.url or "").strip() and not str(activeProf.token or "").strip()
 
         updates: dict[str, Any] = {}
         if url:
@@ -1506,8 +1525,12 @@ class NasSettingPage(QWidget):
                 updates["name"] = hostname
         if platform in ("fnos", "docker"):
             updates["platform"] = platform
-        if serverId:
-            updates["serverId"] = serverId
+        if remoteServerId and activeProf is not None:
+            activeProf.serverId = remoteServerId
+        if isBlankSlot:
+            updates["autoConnect"] = True
+            with QSignalBlocker(self.autoConnectSwitch):
+                self.autoConnectSwitch.setChecked(True)
         if updates:
             self._updateActiveProfile(**updates)
 
@@ -1527,13 +1550,45 @@ class NasSettingPage(QWidget):
         from .config import ServerProfile
         url = self._deviceUrl(device)
         hostname = str(device.get("hostname") or device.get("host") or "").strip()
-        platform = str(device.get("platform") or "fnos").strip().lower()
-        serverId = str(device.get("serverId") or "").strip()
+        rawPlatform = str(device.get("platform") or "fnos").strip().lower()
+        platform = rawPlatform if rawPlatform in ("fnos", "docker") else "fnos"
+        remoteServerId = str(device.get("serverId") or "").strip()
+
+        profiles = list(self._cluster.profiles)
+        if (
+            len(profiles) == 1
+            and not str(profiles[0].url or "").strip()
+            and not str(profiles[0].token or "").strip()
+        ):
+            slot = profiles[0]
+            if remoteServerId:
+                slot.serverId = remoteServerId
+            self._cluster.updateServer(
+                slot.id,
+                name=hostname,
+                url=url,
+                platform=platform,
+                autoConnect=True,
+            )
+            self._cluster.setActiveServer(slot.id)
+            self._syncFromConfig()
+            self._clearDeviceCards()
+            displayName = hostname or slot.displayName
+            InfoBar.success(
+                self.tr("已配置服务器"),
+                self.tr("{0} ({1})，请点击「一键配对」或「立即连接」").format(displayName, url),
+                duration=3500,
+                position=InfoBarPosition.BOTTOM_RIGHT,
+                parent=self.window(),
+            )
+            return
+
         prof = ServerProfile.fromDict({
             "name": hostname,
             "url": url,
-            "platform": platform if platform in ("fnos", "docker") else "fnos",
-            "serverId": serverId,
+            "platform": platform,
+            "serverId": remoteServerId,
+            "autoConnect": True,
         })
         self._cluster.addServer(prof, select=True)
         self._clearDeviceCards()

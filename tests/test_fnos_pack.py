@@ -687,3 +687,140 @@ def test_nas_setting_page_native_layout_and_runtimes() -> None:
     res = _run_gd3_subprocess(script)
     assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "NATIVE_SETTING_PAGE_REGRESSION_OK" in res.stdout
+
+
+@pytest.mark.asyncio
+async def test_fnos_pack_restart_persistence_and_auto_connect(tmp_path: Path) -> None:
+    """Regression (#568): saveServers with empty lastFolder persists to UserConfig.json,
+    and cold restart (loadManifest -> cfg.load -> activate) restores servers & auto-connects."""
+    from aiohttp.test_utils import TestServer
+    from app.config.cfg import cfg
+    from server.flow_hub import FlowHub
+    from server.main import create_peer_app
+    from server.nas_fs import NasFilesystem, RootSpec
+
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    cfg_file = tmp_path / "UserConfig.json"
+    token = "restart-persist-token-999"
+
+    old_token = cfg.peerLinkToken.value
+    old_port = cfg.peerLinkPort.value
+    cfg.set(cfg.peerLinkToken, token, save=False)
+
+    hub = FlowHub(progressInterval=0.0)
+    nas_fs = NasFilesystem([RootSpec(path=downloads, source="share")], defaultFolder=downloads)
+    bridge = _FakePeerBridge(hub, downloads, token)
+    app = create_peer_app(bridge=bridge, flowHub=hub, nasFs=nas_fs)
+
+    try:
+        async with TestServer(app) as server:
+            port = server.port
+            cfg.set(cfg.peerLinkPort, port, save=False)
+
+            # Phase 1: Save server with lastFolder="" (previously skipped cfg.save())
+            script_save = f"""
+            import json, sys
+            from pathlib import Path
+            from PySide6.QtWidgets import QApplication
+            from app.config.cfg import cfg as gd_cfg
+            from app.models.pack import PackManifest
+            from app.loader import loadManifest
+
+            app = QApplication.instance() or QApplication(sys.argv)
+            cfg_path = Path({str(cfg_file)!r})
+            gd_cfg.file = cfg_path
+            pack = loadManifest(PackManifest.fromDir(Path({str(PACK_DIR)!r})))
+            from fnos_pack.config import ServerProfile
+
+            prof = ServerProfile(
+                id="srv_auto",
+                name="AutoNAS",
+                url="http://127.0.0.1:{port}",
+                token={token!r},
+                platform="fnos",
+                autoConnect=True,
+                lastFolder="",
+            )
+            pack.cluster.addServer(prof, select=True)
+            if "srv_default" in [p.id for p in pack.cluster.profiles]:
+                pack.cluster.removeServer("srv_default")
+
+            assert cfg_path.exists(), "UserConfig.json was never written!"
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+            fnos_sec = raw.get("Fnos", {{}})
+            saved_json = fnos_sec.get("ServersJson", "")
+            assert "srv_auto" in saved_json and {token!r} in saved_json, raw
+            assert fnos_sec.get("ActiveServerId") == "srv_auto", raw
+            print("PHASE1_SAVE_OK")
+            """
+            res1 = await asyncio.to_thread(_run_gd3_subprocess, script_save)
+            assert res1.returncode == 0, f"PHASE1 STDOUT:\n{res1.stdout}\nSTDERR:\n{res1.stderr}"
+            assert "PHASE1_SAVE_OK" in res1.stdout
+
+            # Phase 2: Cold restart in strict GD3 order: loadManifest -> cfg.load -> CoroutineRunner(activate)
+            script_restart = f"""
+            import asyncio, sys, time
+            from pathlib import Path
+            from PySide6.QtCore import QObject, Signal
+            from PySide6.QtWidgets import QApplication
+            from app.config.cfg import cfg as gd_cfg
+            from app.models.pack import PackManifest
+            from app.loader import loadManifest
+            from app.services.coroutine_runner import CoroutineRunner
+
+            app = QApplication.instance() or QApplication(sys.argv)
+            cfg_path = Path({str(cfg_file)!r})
+
+            class _QtDispatcher(QObject):
+                sig = Signal(object)
+                def __init__(self):
+                    super().__init__()
+                    self.sig.connect(lambda fn: fn())
+
+            disp = _QtDispatcher()
+            bg_loop = asyncio.new_event_loop()
+            runner = CoroutineRunner(lambda fn: disp.sig.emit(fn), loop=bg_loop)
+
+            # 1. loadManifest runs BEFORE PackConfig.load() in GD3 FeatureService.load()
+            svc = type("Svc", (), {{"coroutineRunner": runner}})()
+            pack = loadManifest(PackManifest.fromDir(Path({str(PACK_DIR)!r})), services=svc)
+            # 2. PackConfig.load() deserializes UserConfig.json onto gd_cfg
+            gd_cfg.load(cfg_path)
+
+            runner.start()
+            try:
+                fut = asyncio.run_coroutine_threadsafe(pack.activate(), bg_loop)
+                deadline = time.monotonic() + 8.0
+                while not fut.done() and time.monotonic() < deadline:
+                    app.processEvents()
+                    time.sleep(0.02)
+                fut.result(timeout=2.0)
+
+                ids = [p.id for p in pack.cluster.profiles]
+                assert ids == ["srv_auto"], f"Expected ['srv_auto'], got {{ids}}"
+                assert pack.cluster.activeServerId == "srv_auto", pack.cluster.activeServerId
+                client = pack.cluster.clientById("srv_auto")
+                assert client is not None
+
+                deadline = time.monotonic() + 8.0
+                while not client.isConnected and time.monotonic() < deadline:
+                    app.processEvents()
+                    time.sleep(0.05)
+                assert client.isConnected, f"Auto-connect failed after restart: {{client.statusText}}"
+
+                deact = asyncio.run_coroutine_threadsafe(pack.deactivate(), bg_loop)
+                while not deact.done():
+                    app.processEvents()
+                    time.sleep(0.02)
+                deact.result(timeout=2.0)
+                print("PHASE2_RESTART_AUTOCONNECT_OK")
+            finally:
+                runner.stop()
+            """
+            res2 = await asyncio.to_thread(_run_gd3_subprocess, script_restart)
+            assert res2.returncode == 0, f"PHASE2 STDOUT:\n{res2.stdout}\nSTDERR:\n{res2.stderr}"
+            assert "PHASE2_RESTART_AUTOCONNECT_OK" in res2.stdout
+    finally:
+        cfg.set(cfg.peerLinkToken, old_token, save=False)
+        cfg.set(cfg.peerLinkPort, old_port, save=False)

@@ -1,6 +1,7 @@
 """FeaturePack entrypoint for Ghost Downloader 3 fnOS / Docker NAS Peer Link."""
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -146,12 +147,26 @@ class FnosPack(FeaturePack):
                 ),
             )
 
+    def _prepareMainThreadOnActivate(self) -> None:
+        self.cluster.reloadFromConfig()
+        self._installWindowHook()
+
     async def activate(self) -> None:
         runner = self._services.coroutineRunner if self._services is not None else None
         if runner is not None:
-            runner.post(self._installWindowHook)
+            loop = asyncio.get_running_loop()
+            ready = asyncio.Event()
+
+            def _onMainThread() -> None:
+                try:
+                    self._prepareMainThreadOnActivate()
+                finally:
+                    loop.call_soon_threadsafe(ready.set)
+
+            runner.post(_onMainThread)
+            await ready.wait()
         else:
-            self._installWindowHook()
+            self._prepareMainThreadOnActivate()
 
         await self.cluster.connectAllAuto()
 

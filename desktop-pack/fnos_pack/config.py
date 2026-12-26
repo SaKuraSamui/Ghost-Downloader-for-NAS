@@ -136,8 +136,10 @@ class FnosConfig(PackConfig):
             updates.append((self.token, token.strip()))
         if hostname is not None:
             updates.append((self.hostname, hostname.strip()))
-        for idx, (item, value) in enumerate(updates):
-            cfg.set(item, value, save=(idx == len(updates) - 1))
+        for item, value in updates:
+            cfg.set(item, value, save=False)
+        if updates:
+            cfg.save()
 
     def loadServers(self) -> list[ServerProfile]:
         """Load server profiles, auto-migrating legacy scalar host/port/token on first run."""
@@ -218,8 +220,9 @@ class FnosConfig(PackConfig):
                 (self.syncPcSettings, bool(active.syncPcSettings)),
                 (self.lastNasFolder, active.lastFolder),
             ])
-        for idx, (item, value) in enumerate(updates):
-            cfg.set(item, value, save=(idx == len(updates) - 1))
+        for item, value in updates:
+            cfg.set(item, value, save=False)
+        cfg.save()
 
     def resolveDefaultTarget(self, servers: list[ServerProfile]) -> str:
         """Resolve defaultTarget ('pc', 'nas', or serverId) to 'pc' or a valid serverId."""
