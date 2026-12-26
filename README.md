@@ -7,10 +7,9 @@
 飞牛 fnOS 原生高速下载器与 Ghost Downloader 3 桌面端互联套件
 
 <p>
-<a href="https://github.com/SaKuraSamui/Ghost-Downloader-for-fnOS"><img src="https://ziadoua.github.io/m3-Markdown-Badges/badges/Github/github2.svg" alt="GitHub" height="30" /></a>
-<a href="https://www.python.org/"><img src="https://ziadoua.github.io/m3-Markdown-Badges/badges/Python/python2.svg" alt="Python" height="30" /></a>
-<a href="https://www.kernel.org/"><img src="https://ziadoua.github.io/m3-Markdown-Badges/badges/Linux/linux2.svg" alt="Linux" height="30" /></a>
-<a href="LICENSE"><img src="https://ziadoua.github.io/m3-Markdown-Badges/badges/LicenceGPLv3/licencegplv32.svg" alt="GPLv3" height="30" /></a>
+<a href="https://github.com/SaKuraSamui/Ghost-Downloader-for-fnOS/stargazers"><img src="https://m3-markdown-badges.vercel.app/stars/1/2/SaKuraSamui/Ghost-Downloader-for-fnOS" alt="GitHub Stars" height="30" /></a>
+<a href="https://github.com/SaKuraSamui/Ghost-Downloader-for-fnOS/issues"><img src="https://m3-markdown-badges.vercel.app/issues/1/2/SaKuraSamui/Ghost-Downloader-for-fnOS" alt="GitHub Issues" height="30" /></a>
+<a href="LICENSE"><img src="https://ziadoua.github.io/m3-Markdown-Badges/badges/LicenceGPLv3/licencegplv32.svg" alt="GPLv3 License" height="30" /></a>
 </p>
 
 [下载发布版](https://github.com/SaKuraSamui/Ghost-Downloader-for-fnOS/releases) · [反馈问题](https://github.com/SaKuraSamui/Ghost-Downloader-for-fnOS/issues) · [上游项目](https://github.com/XiaoYouChR/Ghost-Downloader-3)
