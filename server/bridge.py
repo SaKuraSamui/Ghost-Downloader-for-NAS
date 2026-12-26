@@ -124,6 +124,7 @@ class Bridge(UpstreamBridge):
         self._checksumTickWorkId: str | None = None
         self._pendingTasks: set[asyncio.Task] = set()
         self._editTasks: dict[str, asyncio.Task] = {}
+        self._confirmingDraftId: str | None = None
         self._lastUpdatePercent: int | None = None
         self._releaseNotes: dict[str, dict] = {}
         self._packAdapters: dict[str, Any] = {}
@@ -407,12 +408,12 @@ class Bridge(UpstreamBridge):
         clamped = int(cfg.preBlockNum.validator.correct(int(count)))
         return super().setDraftSubworkerCount(clamped, draftId)
 
-    def confirmDraft(self, autoStart=True, draftId: str = "main") -> list[str]:
+    def confirmDraft(self, autoStart=True, draftId: str = "main", shouldNotify: bool = False) -> list[str]:
         target = self._draftById(draftId)
         for item in target.draft.items():
             if item.task is not None:
                 self._assertAllowedFolder(item.task.outputFolder)
-        return super().confirmDraft(autoStart=autoStart, draftId=draftId)
+        return super().confirmDraft(autoStart=autoStart, draftId=draftId, shouldNotify=shouldNotify)
 
     def applyDraftEdit(self, url: str, values: str, draftId: str = "main"):
         parsed = json.loads(values) if isinstance(values, str) else values

@@ -59,8 +59,8 @@
 
 | 文件 | 适用场景 | 说明 |
 | :--- | :--- | :--- |
-| `com.xychr.ghostdownloader-4.7.0-online.fpk` | 飞牛 NAS（在线版） | 轻量安装包，按需在线安装 FFmpeg / yt-dlp / N_m3u8DL-RE / Kelpie |
-| `com.xychr.ghostdownloader-4.7.0-offline.fpk` | 飞牛 NAS（离线版） | 内置全套 Linux x86_64 运行组件，无外网环境开箱即用 |
+| `com.xychr.ghostdownloader-4.7.1-online.fpk` | 飞牛 NAS（在线版） | 轻量安装包，按需在线安装 FFmpeg / yt-dlp / N_m3u8DL-RE / Kelpie |
+| `com.xychr.ghostdownloader-4.7.1-offline.fpk` | 飞牛 NAS（离线版） | 内置全套 Linux x86_64 运行组件，无外网环境开箱即用 |
 | `fnos_pack.zip` | PC 桌面端（可选） | 官方 Ghost Downloader 3 零侵入互联功能包 |
 
 1. **安装 NAS 端**：在飞牛「应用中心 -> 手动安装」上传在线版或离线版 `.fpk`，按向导授权下载目录即可使用。
