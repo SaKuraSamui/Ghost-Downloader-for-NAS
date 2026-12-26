@@ -1,0 +1,19 @@
+#!/bin/bash
+# 升级前钩子：停止运行中的进程，备份任务记录与配置文件。
+
+set -u
+
+DATA_DIR="${TRIM_PKGVAR}"
+CMD="/var/apps/${TRIM_APPNAME}/cmd/main"
+if [ -x "$CMD" ]; then
+  "$CMD" stop >/dev/null 2>&1 || true
+fi
+
+if [ -f "${DATA_DIR}/tasks.jsonl" ]; then
+  cp -f "${DATA_DIR}/tasks.jsonl" "${DATA_DIR}/tasks.jsonl.bak" 2>/dev/null || true
+fi
+if [ -f "${DATA_DIR}/UserConfig.json" ]; then
+  cp -f "${DATA_DIR}/UserConfig.json" "${DATA_DIR}/UserConfig.json.bak" 2>/dev/null || true
+fi
+
+exit 0

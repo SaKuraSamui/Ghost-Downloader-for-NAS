@@ -1,0 +1,77 @@
+#!/bin/bash
+# 配置变更后钩子：将向导字段合并写入 UserConfig.json（不丢失其余设置），再重启服务。
+
+set -u
+
+DATA_DIR="${TRIM_PKGVAR}"
+CONFIG="${DATA_DIR}/UserConfig.json"
+ENABLE_EXTENSION="${wizard_enable_extension:-true}"
+EXTENSION_PORT="${wizard_extension_port:-14370}"
+
+if ! echo "$EXTENSION_PORT" | grep -Eq '^[0-9]+$' || [ "$EXTENSION_PORT" -lt 1024 ] || [ "$EXTENSION_PORT" -gt 65535 ]; then
+  EXTENSION_PORT=14370
+fi
+if [ "$ENABLE_EXTENSION" = "false" ]; then
+  ENABLE_EXTENSION=false
+else
+  ENABLE_EXTENSION=true
+fi
+
+mkdir -p "$DATA_DIR"
+
+PYTHON_BIN="${TRIM_APPDEST}/runtime/bin/python3.13"
+if [ -x "$PYTHON_BIN" ]; then
+  export LD_LIBRARY_PATH="${TRIM_APPDEST}/runtime/lib:${LD_LIBRARY_PATH:-}"
+else
+  PYTHON_BIN="$(command -v python3 2>/dev/null || true)"
+fi
+
+if [ ! -f "$CONFIG" ]; then
+  cat > "$CONFIG" <<EOF
+{
+  "Browser": {
+    "EnableBrowserExtension": ${ENABLE_EXTENSION},
+    "Port": ${EXTENSION_PORT}
+  }
+}
+EOF
+else
+  if [ -z "$PYTHON_BIN" ]; then
+    echo "未找到可用的 Python 解释器，无法安全合并现有配置文件 ${CONFIG}（已取消修改以防丢失原有设置）。" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+  fi
+  if ! "$PYTHON_BIN" - "$CONFIG" "$ENABLE_EXTENSION" "$EXTENSION_PORT" <<'PYEOF' 2>/dev/null
+import json
+import sys
+
+cfg_path, enable_str, port_str = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(cfg_path, "r", encoding="utf-8") as f:
+    data = json.load(f)
+if not isinstance(data, dict):
+    data = {}
+
+browser = data.get("Browser")
+if not isinstance(browser, dict):
+    browser = {}
+browser["EnableBrowserExtension"] = (enable_str == "true")
+browser["Port"] = int(port_str)
+data["Browser"] = browser
+
+tmp_path = cfg_path + ".tmp"
+with open(tmp_path, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False, indent=2)
+import os
+os.replace(tmp_path, cfg_path)
+PYEOF
+  then
+    echo "合并现有配置文件 ${CONFIG} 失败，已保留原配置未做改动。" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+  fi
+fi
+
+CMD="/var/apps/${TRIM_APPNAME}/cmd/main"
+if [ -x "$CMD" ]; then
+  "$CMD" start >/dev/null 2>&1 || true
+fi
+
+exit 0

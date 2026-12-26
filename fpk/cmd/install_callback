@@ -1,0 +1,69 @@
+#!/bin/bash
+# 安装后钩子：补齐内嵌运行时可执行权限、校验依赖、初始化数据目录与向导配置。
+
+set -u
+
+DATA_DIR="${TRIM_PKGVAR}"
+mkdir -p "$DATA_DIR" || {
+  echo "无法创建应用数据目录 ${DATA_DIR}。" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+  exit 1
+}
+
+RUNTIME="${TRIM_APPDEST}/runtime"
+PYTHON="${RUNTIME}/bin/python3.13"
+
+# 主动补齐执行权限（防御 Windows 打包导致可执行位丢失）
+if [ -d "${RUNTIME}/bin" ]; then
+  chmod +x "${RUNTIME}/bin/"* 2>/dev/null || true
+fi
+if [ -d "${RUNTIME}/lib" ]; then
+  find "${RUNTIME}/lib" -name '*.so*' -type f -exec chmod +x {} + 2>/dev/null || true
+fi
+
+if [ -f "$PYTHON" ]; then
+  export LD_LIBRARY_PATH="${RUNTIME}/lib:${LD_LIBRARY_PATH:-}"
+  if ! "$PYTHON" -c "import aiohttp, wreq, libtorrent, uvloop, loguru, websockets" >/dev/null 2>&1; then
+    find "${RUNTIME}/lib/python3.13/site-packages" -name '*.so*' -type f -exec chmod +x {} + 2>/dev/null || true
+    if ! "$PYTHON" -c "import aiohttp, wreq, libtorrent, uvloop, loguru, websockets" >/dev/null 2>&1; then
+      echo "应用包内嵌 Python 核心依赖（aiohttp/wreq/libtorrent/uvloop）无法加载，请重新下载完整安装包。" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+      exit 1
+    fi
+  fi
+else
+  # 若为精简开发包（--skip-runtime），允许回退到系统 Python 3.12+
+  SYS_PY="$(command -v python3 2>/dev/null || true)"
+  if [ -z "$SYS_PY" ]; then
+    echo "应用包缺少内嵌 Python 3.13 运行时，且系统未找到 python3。" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+  fi
+fi
+
+CONFIG="${DATA_DIR}/UserConfig.json"
+ENABLE_EXTENSION="${wizard_enable_extension:-true}"
+EXTENSION_PORT="${wizard_extension_port:-14370}"
+
+# 校验端口范围 1024-65535，非法值回退默认
+if ! echo "$EXTENSION_PORT" | grep -Eq '^[0-9]+$' || [ "$EXTENSION_PORT" -lt 1024 ] || [ "$EXTENSION_PORT" -gt 65535 ]; then
+  EXTENSION_PORT=14370
+fi
+if [ "$ENABLE_EXTENSION" != "false" ]; then
+  ENABLE_EXTENSION=true
+else
+  ENABLE_EXTENSION=false
+fi
+
+# 已有配置说明是保留数据的覆盖安装，不覆盖用户现有配置
+if [ ! -f "$CONFIG" ]; then
+  cat > "$CONFIG" <<EOF
+{
+  "Browser": {
+    "EnableBrowserExtension": ${ENABLE_EXTENSION},
+    "Port": ${EXTENSION_PORT}
+  }
+}
+EOF
+fi
+
+echo "${TRIM_APPVER:-unknown}" > "${DATA_DIR}/installed_version" 2>/dev/null || true
+
+exit 0

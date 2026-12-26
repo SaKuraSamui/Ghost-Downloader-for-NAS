@@ -1,0 +1,11 @@
+#!/bin/bash
+# 卸载前钩子：优雅停止后台服务，避免卸载卡死或残留进程。
+
+set -u
+
+CMD="/var/apps/${TRIM_APPNAME}/cmd/main"
+if [ -x "$CMD" ]; then
+  "$CMD" stop >/dev/null 2>&1 || true
+fi
+
+exit 0

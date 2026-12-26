@@ -1,0 +1,27 @@
+[
+  {
+    "stepTitle": "安装 Ghost Downloader",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "安装后可在 fnOS 桌面打开 Ghost Downloader。<br>默认下载目录位于飞牛「<b>文件管理 → 应用文件 → GhostDownloader/downloads</b>」（开箱可用，卸载应用不会删除已下载文件）。<br>如需下载到其他共享文件夹或外接硬盘，安装后请前往「<b>系统设置 → 应用 → Ghost Downloader → 文件夹权限</b>」勾选读写权限并重启应用。"
+      },
+      {
+        "type": "switch",
+        "field": "wizard_enable_extension",
+        "label": "启用浏览器扩展服务",
+        "initValue": "true"
+      },
+      {
+        "type": "text",
+        "field": "wizard_extension_port",
+        "label": "浏览器扩展端口",
+        "initValue": "14370",
+        "description": "浏览器扩展连接此端口投递下载任务，有效范围 1024-65535，留空使用默认值。",
+        "rules": [
+          { "pattern": "^[0-9]*$", "message": "只能填数字" }
+        ]
+      }
+    ]
+  }
+]

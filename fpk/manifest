@@ -1,0 +1,17 @@
+appname                    = com.xychr.ghostdownloader
+version                    = 4.7.0
+display_name               = Ghost Downloader
+desc                       = 多线程多协议下载器，支持 HTTP、FTP、BT、eD2k、m3u8 与站点解析。<br>由 Ghost Downloader 桌面版同一引擎驱动，配备原生 Material Design 3 WebUI。
+source                     = thirdparty
+platform                   = x86
+category                   = download
+maintainer                 = XiaoYouChR
+maintainer_url             = https://gd.xychr.com
+distributor                = XiaoYouChR
+os_min_version             = 1.2.0
+desktop_uidir              = ui
+desktop_applaunchname      = com.xychr.ghostdownloader.main
+ctl_stop                   = true
+checkport                  = false
+disable_authorization_path = false
+changelog                  = 首个 fnOS 原生 MD3 版本

@@ -1,0 +1,689 @@
+"""End-to-end verification tests for desktop-pack/fnos_pack (isolated GD3 PySide6 subprocesses).
+
+Subprocess isolation guarantees:
+1. Zero PySide6 / qfluentwidgets leakage into the main pytest process (preserving test_zero_pyside6_runtime_import).
+2. Clean separation between desktop GD3 `app/` (`.upstream/Ghost-Downloader-3`) and headless fnOS `server/vendor_engine/app/`.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+from typing import Any
+
+import pytest
+from aiohttp.test_utils import TestServer
+
+from server.flow_hub import FlowHub
+from server.main import create_peer_app
+from server.nas_fs import NasFilesystem, RootSpec
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+UPSTREAM_GD3 = REPO_ROOT / ".upstream" / "Ghost-Downloader-3"
+PACK_DIR = REPO_ROOT / "desktop-pack" / "fnos_pack"
+LIVE_FNOS_HOST = os.environ.get("FNOS_LIVE_HOST", "").strip()
+LIVE_FNOS_PORT = int(os.environ.get("FNOS_LIVE_PORT", "14371"))
+
+
+def _run_gd3_subprocess(script: str, extra_env: dict[str, str] | None = None, timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    if not UPSTREAM_GD3.is_dir():
+        pytest.skip(f"Upstream GD3 desktop source not found at {UPSTREAM_GD3}")
+    env = os.environ.copy()
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["PYTHONPATH"] = str(UPSTREAM_GD3)
+    env["PYTHONUTF8"] = "1"
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script)],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=timeout,
+    )
+
+
+def test_fnos_pack_manifest_load_and_headless_qt_ui() -> None:
+    """Verify GD3 PackManifest.fromDir + loadManifest and headless Qt UI widgets."""
+    script = f"""
+    import sys
+    from pathlib import Path
+    from PySide6.QtWidgets import QApplication, QWidget
+    from qfluentwidgets import FluentIcon, NavigationInterface, NavigationItemPosition
+
+    from app.models.pack import PackManifest
+    from app.loader import loadManifest
+
+    app = QApplication.instance() or QApplication(sys.argv)
+
+    pack_dir = Path({str(PACK_DIR)!r})
+    manifest = PackManifest.fromDir(pack_dir)
+    assert manifest is not None
+
+    pack = loadManifest(manifest)
+    assert type(pack).__name__ == "FnosPack"
+    assert pack.packId == "fnos_pack"
+    assert pack.client is not None
+
+    # 1. NasSettingPage smoke
+    from fnos_pack.setting_page import NasSettingPage
+    setting_page = NasSettingPage(pack)
+    assert setting_page is not None
+
+    # 2. NasDraftCard smoke with video quality/audio/danmaku/cover controls
+    from fnos_pack.draft_panel import NasDraftCard
+    draft_item = {{
+        "url": "https://www.bilibili.com/video/BV1xx411c7mD",
+        "name": "测试视频.mp4",
+        "fileSize": 38168166,
+        "isParsing": False,
+        "packId": "bili",
+        "packFields": {{
+            "coverUrl": "./api/media/demo",
+            "controls": [
+                {{"id": "video", "title": "视频", "value": "80-7", "options": [{{"key": "80-7", "label": "1080P"}}, {{"key": "64-7", "label": "720P"}}], "isOptional": True}},
+                {{"id": "audio", "title": "音频", "value": "30280", "options": [{{"key": "30280", "label": "192K"}}], "isOptional": True}},
+                {{"id": "danmaku", "title": "弹幕", "value": "xml", "options": [{{"key": "xml", "label": "XML"}}], "isOptional": True}},
+                {{"id": "cover", "title": "封面", "value": "1", "isToggle": True, "isOptional": True}},
+            ],
+        }},
+    }}
+    draft_card = NasDraftCard(draft_item, loadCover=lambda u, cb: None)
+    assert draft_card is not None
+
+    # 3. NasTaskCard smoke: NasBadgeWidget mounted after nameLabel, local buttons hidden, action forwarded
+    from fnos_pack.task import NasTask
+    from fnos_pack.task_card import NasBadgeWidget, NasTaskCard
+
+    nas_task = NasTask.fromRemoteDict({{
+        "id": "r1",
+        "name": "ubuntu-24.04.iso",
+        "url": "https://example.com/ubuntu.iso",
+        "status": "running",
+        "fileSize": 1000,
+        "receivedBytes": 400,
+        "speed": 50,
+        "outputFolder": "/vol1/@appshare/GhostDownloader/downloads",
+        "canPause": True,
+    }}, nasHost="192.168.1.10", nasHostname="fnos-test")
+
+    calls = []
+    class FakeTaskService:
+        def pause(self, tid): calls.append(("pause", tid))
+        def start(self, tid): calls.append(("start", tid))
+        def delete(self, tid, deleteFile=False): calls.append(("delete", tid, deleteFile))
+        def redownload(self, tid): calls.append(("redownload", tid))
+        def checksumProgress(self, tid): return None
+
+    class FakeFeatureService:
+        def packById(self, pid): return pack if pid == "fnos_pack" else None
+        def taskCardExtra(self, *a, **kw): return None
+
+    from app.signal import Signal as GdSignal
+
+    class FakeCategoryService:
+        categoriesChanged = GdSignal()
+        def categories(self): return []
+        def categoryById(self, cid): return None
+        def categoryForTask(self, task): return None
+
+    card = NasTaskCard(nas_task, FakeTaskService(), FakeFeatureService(), FakeCategoryService())
+    assert isinstance(card.nasBadge, NasBadgeWidget)
+    assert card.nasBadge.parent() is card
+    # Verify local-only buttons (if present on TaskCard) are hidden
+    for attr in ("openFileButton", "openFolderButton", "folderButton", "fileButton"):
+        btn = getattr(card, attr, None)
+        if btn is not None:
+            assert btn.isHidden(), f"{{attr}} should be hidden on NasTaskCard"
+
+    # 4. WindowHook smoke: BOTTOM index 0 is "NAS 设置" right above SettingPage AND clicking it opens NasSettingPage
+    from fnos_pack.window_hook import WindowHook
+
+    opened_pages = []
+    class MainWindow(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.navigationInterface = NavigationInterface(self, showMenuButton=False, showReturnButton=False)
+            self.navigationInterface.addItem(
+                routeKey="SettingPage",
+                icon=FluentIcon.SETTING,
+                text="设置",
+                position=NavigationItemPosition.BOTTOM,
+            )
+        def _showPage(self, routeKey, factory):
+            page = factory()
+            opened_pages.append((routeKey, type(page).__name__))
+
+    mw = MainWindow()
+    hook = WindowHook(pack)
+    hook._attachMainWindow(mw)
+
+    bottom_layout = mw.navigationInterface.panel.bottomLayout
+    assert mw.navigationInterface.widget(WindowHook.ROUTE_KEY) is not None
+    nas_widget = mw.navigationInterface.widget(WindowHook.ROUTE_KEY)
+    setting_widget = mw.navigationInterface.widget("SettingPage")
+    nas_idx = bottom_layout.indexOf(nas_widget)
+    setting_idx = bottom_layout.indexOf(setting_widget)
+    assert nas_idx == 0 and nas_idx < setting_idx, (nas_idx, setting_idx)
+    # Simulate real user click on sidebar button (emits clicked(bool))
+    nas_widget.click()
+    assert opened_pages == [(WindowHook.ROUTE_KEY, "NasSettingPage")], opened_pages
+    hook.uninstall()
+    # Verify zero websockets third-party import in client.py (Nuitka-safe stdlib WS)
+    client_src = (pack_dir / "client.py").read_text(encoding="utf-8")
+    assert "import websockets" not in client_src
+    print("HEADLESS_QT_SMOKE_OK")
+    """
+    res = _run_gd3_subprocess(script)
+    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "HEADLESS_QT_SMOKE_OK" in res.stdout
+
+
+class _FakePeerBridge:
+    """Minimal in-memory Bridge implementing Peer Link RPC & draftRemote isolation for E2E testing."""
+
+    version = "4.7.0"
+    isReady = True
+
+    def __init__(self, hub: FlowHub, download_dir: Path, token: str) -> None:
+        self._hub = hub
+        self._download_dir = str(download_dir)
+        self._token = token
+        self._tasks: dict[str, dict[str, Any]] = {}
+        self._draft_remote: dict[str, Any] = {"items": [], "outputFolder": self._download_dir}
+        self._draft_main: dict[str, Any] = {"items": [{"url": "https://main-only.example/a.bin"}], "outputFolder": self._download_dir}
+        self._hub.setState("tasks", [])
+        self._hub.setState("draftRemote", self._draft_remote)
+        self._hub.setState("draftState", self._draft_main)
+
+    async def requestPeerPair(self, clientName: str, version: str, remote: str) -> dict[str, Any]:
+        return {"approved": True, "token": self._token, "hostname": "fnos-e2e", "version": self.version}
+
+    async def call(self, name: str, *args: Any) -> Any:
+        if name == "parse":
+            urls, *rest = args
+            draft_id = rest[0] if rest else "main"
+            assert draft_id == "remote", f"Expected isolated remote draftId, got {draft_id!r}"
+            items = [{
+                "url": u,
+                "name": "demo-video.mp4",
+                "fileSize": 1048576,
+                "isParsing": False,
+                "packId": "bili",
+                "outputFolder": self._download_dir,
+                "packFields": {
+                    "controls": [
+                        {"id": "video", "title": "视频", "value": "80-7", "options": [{"key": "80-7", "label": "1080P"}, {"key": "64-7", "label": "720P"}]},
+                    ]
+                },
+            } for u in (urls if isinstance(urls, list) else [urls])]
+            self._draft_remote = {"items": items, "outputFolder": self._download_dir}
+            self._hub.setState("draftRemote", self._draft_remote)
+            return self._draft_remote
+
+        if name == "setDraft":
+            # Signature: (url, op, *rest) or (draftId, url, op, *rest)
+            if args[0] == "remote":
+                _, url, op, *rest = args
+            else:
+                url, op, *rest = args
+            for it in self._draft_remote["items"]:
+                if it["url"] == url and op == "setControl":
+                    cid, val = rest[0], rest[1]
+                    for c in it["packFields"]["controls"]:
+                        if c["id"] == cid:
+                            c["value"] = val
+            self._hub.setState("draftRemote", self._draft_remote)
+            return None
+
+        if name == "setDraftOutputFolder":
+            folder = args[1] if len(args) >= 2 and args[0] == "remote" else args[0]
+            self._draft_remote["outputFolder"] = folder
+            self._hub.setState("draftRemote", self._draft_remote)
+            return None
+
+        if name == "confirmDraft":
+            for idx, it in enumerate(self._draft_remote["items"], start=1):
+                tid = f"remote-t{idx}"
+                self._tasks[tid] = {
+                    "id": tid,
+                    "name": it["name"],
+                    "url": it["url"],
+                    "status": "running",
+                    "fileSize": it["fileSize"],
+                    "receivedBytes": 1024,
+                    "speed": 512,
+                    "outputFolder": self._draft_remote["outputFolder"],
+                    "canPause": True,
+                }
+            self._draft_remote = {"items": [], "outputFolder": self._download_dir}
+            self._hub.setState("draftRemote", self._draft_remote)
+            self._hub.setState("tasks", list(self._tasks.values()))
+            return []
+
+        if name == "clearDraft":
+            self._draft_remote = {"items": [], "outputFolder": self._download_dir}
+            self._hub.setState("draftRemote", self._draft_remote)
+            return None
+
+        if name == "pause":
+            tid = args[0]
+            if tid in self._tasks:
+                self._tasks[tid]["status"] = "paused"
+                self._hub.setState("tasks", list(self._tasks.values()))
+            return None
+
+        if name == "resume":
+            tid = args[0]
+            if tid in self._tasks:
+                self._tasks[tid]["status"] = "running"
+                self._hub.setState("tasks", list(self._tasks.values()))
+            return None
+
+        if name in {"delete", "remove"}:
+            raw = args[0]
+            try:
+                ids = json.loads(raw) if isinstance(raw, str) and raw.startswith("[") else [raw]
+            except Exception:
+                ids = [raw]
+            for tid in ids:
+                self._tasks.pop(str(tid), None)
+            self._hub.setState("tasks", list(self._tasks.values()))
+            return None
+
+        if name == "tasks":
+            return list(self._tasks.values())
+
+        return None
+
+
+@pytest.mark.asyncio
+async def test_nas_client_e2e_against_real_peer_link_server(tmp_path: Path) -> None:
+    """End-to-end: real server/main.py Peer Link site <-> real desktop NasClient."""
+    from app.config.cfg import cfg
+
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    token = "peer-e2e-secret-token"
+    old_token = cfg.peerLinkToken.value
+    old_port = cfg.peerLinkPort.value
+    cfg.set(cfg.peerLinkToken, token, save=False)
+
+    hub = FlowHub(progressInterval=0.0)
+    nas_fs = NasFilesystem([RootSpec(path=downloads, source="share")], defaultFolder=downloads)
+    bridge = _FakePeerBridge(hub, downloads, token)
+    app = create_peer_app(bridge=bridge, flowHub=hub, nasFs=nas_fs)
+
+    try:
+        async with TestServer(app) as server:
+            port = server.port
+            cfg.set(cfg.peerLinkPort, port, save=False)
+
+            script = f"""
+            import asyncio, sys
+            from pathlib import Path
+            from PySide6.QtWidgets import QApplication
+            from app.models.pack import PackManifest
+            from app.loader import loadManifest
+
+            app = QApplication.instance() or QApplication(sys.argv)
+            pack = loadManifest(PackManifest.fromDir(Path({str(PACK_DIR)!r})))
+            client = pack.client
+            from fnos_pack.client import _probeDiscoverHost
+
+            async def run():
+                # 1. /discover
+                info = await _probeDiscoverHost("127.0.0.1", {port}, timeout=2.0)
+                assert info is not None and info["host"] == "127.0.0.1" and info["port"] == {port}, info
+
+                # 2. /api/peer/pair
+                paired = await client.requestPair("127.0.0.1", {port}, clientName="pytest-pc", timeout=5.0)
+                assert paired.get("approved") is True and paired.get("token") == {token!r}, paired
+
+                # 3. WS /bridge state mirroring
+                pack.config.updateConnection(host="127.0.0.1", port={port}, token=paired["token"], hostname=paired["hostname"])
+                await client.connect()
+                for _ in range(40):
+                    if client.isConnected:
+                        break
+                    await asyncio.sleep(0.05)
+                assert client.isConnected, f"Not connected: {{client.statusText}}"
+
+                # 4. Roots check
+                roots = await client.fetchRoots()
+                assert roots.get("defaultRoot") == {str(downloads)!r}, roots
+
+                # 5. parseUrls -> draftRemote -> setDraft -> confirmDraft
+                await client.parseUrls(["https://www.bilibili.com/video/BV1test"])
+                for _ in range(30):
+                    if client.draftState.get("items"):
+                        break
+                    await asyncio.sleep(0.05)
+                assert len(client.draftState["items"]) == 1
+
+                await client.setDraft("https://www.bilibili.com/video/BV1test", "setControl", ("video", "64-7"))
+                await asyncio.sleep(0.1)
+                ctrl = client.draftState["items"][0]["packFields"]["controls"][0]
+                assert ctrl["value"] == "64-7", ctrl
+
+                await client.confirmDraft(autoStart=True)
+                for _ in range(30):
+                    if client.tasks:
+                        break
+                    await asyncio.sleep(0.05)
+                assert len(client.tasks) == 1
+                t = client.tasks[0]
+                assert t.taskId == "nas:remote-t1" and t.status.name == "RUNNING"
+
+                # 6. pause -> resume -> delete
+                await client.pauseTask(t.remoteId)
+                for _ in range(30):
+                    if client.tasks and client.tasks[0].status.name == "PAUSED":
+                        break
+                    await asyncio.sleep(0.05)
+                assert client.tasks[0].status.name == "PAUSED"
+
+                await client.resumeTask(t.remoteId)
+                for _ in range(30):
+                    if client.tasks and client.tasks[0].status.name == "RUNNING":
+                        break
+                    await asyncio.sleep(0.05)
+                assert client.tasks[0].status.name == "RUNNING"
+
+                await client.deleteTask(t.remoteId)
+                for _ in range(30):
+                    if not client.tasks:
+                        break
+                    await asyncio.sleep(0.05)
+                assert len(client.tasks) == 0
+
+                await client.disconnect()
+                print("PEER_LINK_E2E_OK")
+
+            asyncio.run(run())
+            """
+            res = await asyncio.to_thread(_run_gd3_subprocess, script)
+            assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+            assert "PEER_LINK_E2E_OK" in res.stdout
+            # Verify main draftState was untouched by remote draft operations
+            assert len(bridge._draft_main["items"]) == 1
+    finally:
+        cfg.set(cfg.peerLinkToken, old_token, save=False)
+        cfg.set(cfg.peerLinkPort, old_port, save=False)
+
+
+def test_nas_client_discover_live_fnos_vm() -> None:
+    """Verify NasClient discovery probe recognizes a live fnOS Peer Link instance when FNOS_LIVE_HOST is set."""
+    if not LIVE_FNOS_HOST:
+        pytest.skip("FNOS_LIVE_HOST not set")
+    script = f"""
+    import asyncio, json, sys
+    from pathlib import Path
+    from PySide6.QtWidgets import QApplication
+    from app.models.pack import PackManifest
+    from app.loader import loadManifest
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    loadManifest(PackManifest.fromDir(Path({str(PACK_DIR)!r})))
+    from fnos_pack.client import _probeDiscoverHost
+
+    async def run():
+        info = await _probeDiscoverHost({LIVE_FNOS_HOST!r}, {LIVE_FNOS_PORT}, timeout=2.5)
+        print("DISCOVER_RESULT:", json.dumps(info, ensure_ascii=False))
+        assert info is not None, "Live fnOS VM did not respond on /discover"
+        assert info.get("host") == {LIVE_FNOS_HOST!r}, info
+        assert info.get("port") == {LIVE_FNOS_PORT}, info
+        assert info.get("version") == "4.7.0", info
+
+    asyncio.run(run())
+    """
+    res = _run_gd3_subprocess(script)
+    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert LIVE_FNOS_HOST in res.stdout
+
+
+def test_pc_nas_draft_dialog_zero_jump_and_font_parity() -> None:
+    """Quantitative headless Qt regression: PC <-> NAS switching has 0px size delta & identical fonts/positions."""
+    script = f"""
+    import sys
+    from pathlib import Path
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    from app.loader import loadManifest
+    from app.models.pack import PackManifest
+    from app.signal import Signal as GdSignal
+    from app.view.dialogs.task_draft import TaskDraftDialog
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    pack = loadManifest(PackManifest.fromDir(Path({str(PACK_DIR)!r})))
+    from fnos_pack.draft_panel import NasDraftController
+
+    class FakeDraft:
+        parsingBusyChanged = GdSignal()
+        parseSucceeded = GdSignal()
+        parseFailed = GdSignal()
+        itemsChanged = GdSignal()
+        itemsCleared = GdSignal()
+        def items(self): return []
+        def urls(self): return []
+        def taskByUrl(self, u): return None
+        def errorByUrl(self, u): return None
+        def failCount(self): return 0
+        def canConfirm(self): return False
+        def clear(self): pass
+        def parse(self, urls): pass
+        def refreshFailed(self): pass
+        def setBaseOptions(self, opts): pass
+
+    class FakeFeatureService:
+        def fileTypes(self): return []
+        def draftCard(self, *a, **kw): return None
+
+    class FakeCategoryService:
+        categoriesChanged = GdSignal()
+        def categories(self): return []
+        def categoryById(self, cid): return None
+
+    parent = QWidget()
+    parent.resize(1100, 760)
+    dialog = TaskDraftDialog(FakeDraft(), FakeFeatureService(), FakeCategoryService(), parent=parent)
+    ctrl = NasDraftController(pack, dialog, lambda: None)
+
+    # Simulate connected NAS state
+    pack.client._connected = True
+    pack.client._defaultRoot = "/vol1/@appshare/GhostDownloader/downloads"
+    pack.client._draftState = {{"items": [], "outputFolder": pack.client._defaultRoot, "subworkerCount": 16}}
+
+    dialog.show()
+    app.processEvents()
+
+    def snapshot():
+        app.processEvents()
+        folder_card = dialog.optionGroup._cards[0]
+        sub_card = dialog.optionGroup._cards[1]
+        def label_sig(lbl):
+            f = lbl.font()
+            p = lbl.mapTo(dialog.widget, QPoint(0, 0))
+            return (f.family(), f.pixelSize(), int(f.weight()), p.x(), p.y())
+        return {{
+            "size": (dialog.widget.width(), dialog.widget.height()),
+            "header": label_sig(dialog.optionGroup.headerLabel),
+            "folder": label_sig(folder_card.titleLabel),
+            "subworker": label_sig(sub_card.titleLabel),
+        }}
+
+    ctrl._setMode("pc")
+    pc1 = snapshot()
+    ctrl._setMode("nas")
+    nas = snapshot()
+    ctrl._setMode("pc")
+    pc2 = snapshot()
+
+    assert pc1["size"] == nas["size"] == pc2["size"], (pc1["size"], nas["size"], pc2["size"])
+    assert pc1["header"] == nas["header"] == pc2["header"], (pc1["header"], nas["header"], pc2["header"])
+    assert pc1["folder"] == nas["folder"] == pc2["folder"], (pc1["folder"], nas["folder"], pc2["folder"])
+    assert pc1["subworker"] == nas["subworker"] == pc2["subworker"], (pc1["subworker"], nas["subworker"], pc2["subworker"])
+
+    # #340 regression: SubworkerCountCard valueLabel & slider geometry must match pure native TaskDraftDialog
+    native_dialog = TaskDraftDialog(FakeDraft(), FakeFeatureService(), FakeCategoryService(), parent=parent)
+    native_dialog.show()
+    app.processEvents()
+    native_sub = native_dialog.optionGroup._cards[1]
+    hooked_sub = dialog.optionGroup._cards[1]
+    assert hooked_sub.valueLabel.geometry() == native_sub.valueLabel.geometry(), (
+        hooked_sub.valueLabel.geometry(), native_sub.valueLabel.geometry()
+    )
+    assert hooked_sub.slider.geometry() == native_sub.slider.geometry(), (
+        hooked_sub.slider.geometry(), native_sub.slider.geometry()
+    )
+
+    # #341 regression: PC card added to draftGroup must be immediately hidden & detached on PC -> NAS switch
+    from PySide6.QtWidgets import QLabel
+    old_pc_card = QLabel("Old PC Card", dialog.draftGroup.scrollWidget)
+    old_pc_card.setFixedHeight(35)
+    dialog.draftGroup.addCard("https://example.com/old.mp4", old_pc_card)
+    app.processEvents()
+    ctrl._setMode("nas")
+    assert not old_pc_card.isVisible(), "Old PC card remained visible after switching to NAS"
+    assert old_pc_card.parent() is None, "Old PC card remained attached after switching to NAS"
+    print("QUANTITATIVE_PARITY_VERIFIED:", pc1["size"])
+    """
+    res = _run_gd3_subprocess(script)
+    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "QUANTITATIVE_PARITY_VERIFIED:" in res.stdout
+
+
+def test_nas_setting_page_native_layout_and_runtimes() -> None:
+    """Verify native GD3 SettingPage skeleton (SettingGroupNav, search, zero floating cards, runtime states, no vv)."""
+    script = f"""
+    import sys
+    from pathlib import Path
+    from PySide6.QtWidgets import QApplication
+
+    from app.loader import loadManifest
+    from app.models.pack import PackManifest
+    from app.view.components.setting_card_group import CollapsibleSettingCardGroup, SettingGroupNav
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    pack = loadManifest(PackManifest.fromDir(Path({str(PACK_DIR)!r})))
+    from fnos_pack.setting_page import NasSettingPage
+
+    page = NasSettingPage(pack)
+    assert isinstance(page.groupNav, SettingGroupNav)
+    assert bool(getattr(page, "searchPlaceholder", ""))
+
+    # Verify zero floating non-group widgets inside vBoxLayout (only CollapsibleSettingCardGroup or EmptyStatusWidget)
+    for i in range(page.vBoxLayout.count()):
+        item = page.vBoxLayout.itemAt(i)
+        w = item.widget() if item is not None else None
+        if w is not None:
+            assert isinstance(w, CollapsibleSettingCardGroup) or type(w).__name__ == "EmptyStatusWidget", type(w)
+
+    # Feed installed (v0.2.0), pending (not installed), and installing (42%) runtimes
+    pack.client._connected = True
+    sample_runtimes = [
+        {{
+            "id": "ed2k_pack.config.KelpieRuntime",
+            "name": "Kelpie",
+            "title": "eD2k / eMule",
+            "description": "支持电驴协议",
+            "icon": "BOOK_SHELF",
+            "canInstall": True,
+            "isInstalled": True,
+            "isAppManaged": True,
+            "hasUpdate": False,
+            "isBusy": False,
+            "isInstalling": False,
+            "progress": 0,
+            "version": "v0.2.0",
+            "detail": "",
+            "latestVersion": "v0.2.0",
+            "error": None,
+        }},
+        {{
+            "id": "yt_dlp_pack.config.YouTubeRuntime",
+            "name": "yt-dlp",
+            "title": "YouTube 下载",
+            "description": "支持数百个视频网站",
+            "icon": "GLOBE",
+            "canInstall": True,
+            "isInstalled": False,
+            "isAppManaged": False,
+            "hasUpdate": False,
+            "isBusy": False,
+            "isInstalling": False,
+            "progress": 0,
+            "version": "",
+            "detail": "",
+            "latestVersion": "2026.12.22",
+            "error": None,
+        }},
+        {{
+            "id": "ffmpeg_pack.config.FFmpegRuntime",
+            "name": "FFmpeg",
+            "title": "视频合并",
+            "description": "合并音视频轨道",
+            "icon": "VIDEO",
+            "canInstall": True,
+            "isInstalled": False,
+            "isAppManaged": False,
+            "hasUpdate": False,
+            "isBusy": True,
+            "isInstalling": True,
+            "progress": 42,
+            "version": "",
+            "detail": "",
+            "latestVersion": "8.1.2.2",
+            "error": None,
+        }},
+    ]
+    pack.client.runtimesChanged.emit(sample_runtimes)
+    app.processEvents()
+
+    # Collect all card texts in runtimesGroup and verify no "vv0.2.0", and installed/pending/installing texts present
+    from qfluentwidgets import SettingCard
+    texts = []
+    for card in page.runtimesGroup.findChildren(SettingCard):
+        t = getattr(card, "titleLabel", None)
+        c = getattr(card, "contentLabel", None)
+        if t is not None:
+            texts.append(t.text())
+        if c is not None:
+            texts.append(c.text())
+    joined = "\\n".join(texts)
+    assert "vv0.2.0" not in joined, joined
+    assert "v0.2.0" in joined, joined
+    assert "Kelpie" in joined and "yt-dlp" in joined and "FFmpeg" in joined, joined
+    assert "待安装" in joined, joined
+    assert "42%" in joined, joined
+
+    # Search filter smoke
+    page.setSearchText("yt-dlp")
+    page.setSearchText("__nonexistent_xyz__")
+    page.setSearchText("")
+
+    # Bottom-scroll sync: scrolling to bottom must highlight the last visible group ("NAS 运行组件")
+    page.resize(900, 420)
+    page.show()
+    app.processEvents()
+    page.groupNav.refresh()
+    app.processEvents()
+    sb = page.scrollArea.verticalScrollBar()
+    if sb.maximum() > 0:
+        sb.setValue(sb.maximum())
+        app.processEvents()
+        rows = page.groupNav._rows
+        active_texts = [r.text() for r in rows if r.isVisible() and r.isChecked()]
+        assert active_texts and "运行组件" in active_texts[-1], (active_texts, [r.text() for r in rows if r.isVisible()])
+    print("NATIVE_SETTING_PAGE_REGRESSION_OK")
+    """
+    res = _run_gd3_subprocess(script)
+    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "NATIVE_SETTING_PAGE_REGRESSION_OK" in res.stdout

@@ -1,0 +1,14 @@
+#!/bin/bash
+# 卸载后钩子：清理残余 Socket；根据卸载向导选项决定是否清理应用配置与任务记录。
+# 注意：绝不删除共享目录（GhostDownloader/downloads）中的用户已下载文件。
+
+set -u
+
+rm -f "${TRIM_APPDEST}/app.sock"
+
+KEEP_DATA="${wizard_keep_data:-true}"
+if [ "$KEEP_DATA" = "false" ] && [ -n "${TRIM_PKGVAR:-}" ] && [ -d "${TRIM_PKGVAR}" ]; then
+  rm -rf "${TRIM_PKGVAR:?}/"* 2>/dev/null || true
+fi
+
+exit 0

@@ -1,0 +1,11 @@
+[
+  {
+    "stepTitle": "更新 Ghost Downloader",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "更新会自动备份并保留任务记录、偏好设置与已下载的文件。"
+      }
+    ]
+  }
+]

@@ -1,0 +1,6 @@
+#!/bin/bash
+# 安装前钩子：应用内置 Python 3.13 运行时，无需检查宿主机 Python 依赖。
+# 详细运行时与依赖校验在文件解压后的 install_callback 中执行。
+
+set -u
+exit 0

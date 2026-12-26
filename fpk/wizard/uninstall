@@ -1,0 +1,18 @@
+[
+  {
+    "stepTitle": "卸载 Ghost Downloader",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "卸载会移除应用本体。<br>已下载的文件保存在共享目录 <b>GhostDownloader/downloads</b>，绝不会被删除。"
+      },
+      {
+        "type": "switch",
+        "field": "wizard_keep_data",
+        "label": "保留应用配置与任务记录",
+        "initValue": "true",
+        "description": "关闭此项将同时清理任务历史记录与偏好设置。"
+      }
+    ]
+  }
+]

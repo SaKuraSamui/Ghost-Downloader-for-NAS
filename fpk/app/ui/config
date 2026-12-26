@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "com.xychr.ghostdownloader.main": {
+      "title": "Ghost Downloader",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/com-xychr-ghostdownloader",
+      "gatewaySocket": "app.sock",
+      "url": "/app/com-xychr-ghostdownloader/",
+      "allUsers": true
+    }
+  }
+}

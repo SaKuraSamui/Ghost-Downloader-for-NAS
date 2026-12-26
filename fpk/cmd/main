@@ -1,0 +1,225 @@
+#!/bin/bash
+# Ghost Downloader fnOS 生命周期主控脚本
+# 退出码规范：0 = 运行中 / 成功，3 = 未运行，1 = 异常失败
+
+set -u
+
+APP_NAME="com.xychr.ghostdownloader"
+# 网关前缀严禁包含点号 '.'，必须替换为 '-'，否则 trim_app_center 会拒绝注册
+GATEWAY_PREFIX="/app/$(echo "$APP_NAME" | tr '.' '-')"
+DATA_DIR="${TRIM_PKGVAR}"
+LOG_FILE="${DATA_DIR}/app.log"
+PID_FILE="${DATA_DIR}/app.pid"
+SOCKET_PATH="${TRIM_APPDEST}/app.sock"
+SERVER_DIR="${TRIM_APPDEST}/server"
+STATIC_DIR="${TRIM_APPDEST}/ui/www"
+RUNTIME_DIR="${TRIM_APPDEST}/runtime"
+_RAW_SHARE_PATHS="${TRIM_DATA_SHARE_PATHS:-}"
+SHARE_ROOT="${_RAW_SHARE_PATHS%%:*}"
+
+# 默认 umask 0002，确保下载到 data-share 的文件对同组 SMB / 文件管理可见可读写
+umask 0002
+
+mkdir -p "$DATA_DIR" 2>/dev/null || true
+
+log_msg() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
+}
+
+fail() {
+  echo "$1" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+  log_msg "ERROR: $1"
+  exit 1
+}
+
+rotate_log() {
+  if [ -f "$LOG_FILE" ]; then
+    local size
+    size="$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)"
+    # 超过 5MB 轮转，防止撑爆 @appdata
+    if [ "$size" -gt 5242880 ]; then
+      mv -f "$LOG_FILE" "${LOG_FILE}.1" 2>/dev/null || true
+    fi
+  fi
+}
+
+ensure_runtime_permissions() {
+  if [ -d "${RUNTIME_DIR}/bin" ]; then
+    chmod +x "${RUNTIME_DIR}/bin/"* 2>/dev/null || true
+  fi
+  if [ -d "${RUNTIME_DIR}/lib" ]; then
+    find "${RUNTIME_DIR}/lib" -name '*.so*' -type f ! -executable -exec chmod +x {} + 2>/dev/null || true
+  fi
+}
+
+sync_bundled_runtimes() {
+  local bundled_dir="${TRIM_APPDEST}/bundled_runtimes"
+  [ -d "$bundled_dir" ] || return 0
+
+  local src name dst bin_name
+  for src in "${bundled_dir}"/*; do
+    [ -d "$src" ] || continue
+    name="$(basename "$src")"
+    dst="${DATA_DIR}/${name}"
+    if [ ! -e "$dst" ]; then
+      log_msg "Installing bundled offline runtime: ${name} -> ${dst}"
+      cp -a "$src" "$dst" 2>/dev/null || cp -r "$src" "$dst" 2>/dev/null || true
+    fi
+    if [ -d "$dst" ]; then
+      for bin_name in ffmpeg ffprobe kelpie N_m3u8DL-RE qjs; do
+        if [ -f "${dst}/${bin_name}" ]; then
+          chmod +x "${dst}/${bin_name}" 2>/dev/null || true
+        fi
+      done
+    fi
+  done
+}
+
+PYTHON_BIN=""
+
+resolve_python() {
+  local runtime_bin="${RUNTIME_DIR}/bin"
+  if [ -f "${runtime_bin}/python3.13" ]; then
+    ensure_runtime_permissions
+    export PATH="${runtime_bin}:${PATH}"
+    export LD_LIBRARY_PATH="${RUNTIME_DIR}/lib:${LD_LIBRARY_PATH:-}"
+    PYTHON_BIN="${runtime_bin}/python3.13"
+    return 0
+  fi
+  if [ -x "/var/apps/python312/target/bin/python3" ]; then
+    export PATH="/var/apps/python312/target/bin:${PATH}"
+    PYTHON_BIN="/var/apps/python312/target/bin/python3"
+    return 0
+  fi
+  PYTHON_BIN="$(command -v python3 2>/dev/null || true)"
+}
+
+is_running() {
+  [ -f "$PID_FILE" ] || return 1
+  local pid
+  pid="$(head -n 1 "$PID_FILE" | tr -d '[:space:]')"
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$PID_FILE"
+  return 1
+}
+
+start_app() {
+  if is_running; then
+    return 0
+  fi
+
+  rotate_log
+
+  [ -d "$SERVER_DIR" ] || fail "应用文件不完整，缺少 ${SERVER_DIR}，请重新安装。"
+
+  resolve_python
+  local python_bin="$PYTHON_BIN"
+  [ -n "$python_bin" ] || fail "未找到可用的 Python 解释器，请重新安装应用包。"
+
+  local py_version
+  py_version="$("$python_bin" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "0.0")"
+  case "$py_version" in
+    3.12|3.13|3.14) ;;
+    *) fail "Python 版本过低（${py_version}），应用需要 3.12 及以上。" ;;
+  esac
+
+  [ -d "$DATA_DIR" ] || mkdir -p "$DATA_DIR"
+  sync_bundled_runtimes
+  if [ -z "$SHARE_ROOT" ] || [ ! -d "$SHARE_ROOT" ]; then
+    log_msg "WARNING: 未获得共享目录，下载将回退写入应用数据目录。"
+  fi
+
+  # 启动前清理可能残留的 Unix Domain Socket
+  rm -f "$SOCKET_PATH"
+
+  log_msg "Starting Ghost Downloader ${TRIM_APPVER:-dev} (python=${python_bin})"
+  cd "${TRIM_APPDEST}" || fail "无法进入应用目录 ${TRIM_APPDEST}"
+
+  local static_args=()
+  if [ -d "$STATIC_DIR" ]; then
+    static_args=(--static-dir "$STATIC_DIR")
+  fi
+
+  PYTHONPATH="${TRIM_APPDEST}:${SERVER_DIR}" \
+  PYTHONUNBUFFERED=1 \
+  TRIM_APPDEST="${TRIM_APPDEST}" \
+  TRIM_PKGVAR="${TRIM_PKGVAR}" \
+  TRIM_DATA_SHARE_PATHS="${TRIM_DATA_SHARE_PATHS:-}" \
+  TRIM_DATA_ACCESSIBLE_PATHS="${TRIM_DATA_ACCESSIBLE_PATHS:-}" \
+  GATEWAY_PREFIX="${GATEWAY_PREFIX}" \
+  SOCKET_PATH="${SOCKET_PATH}" \
+  STATIC_DIR="${STATIC_DIR}" \
+    nohup "$python_bin" "${SERVER_DIR}/main.py" \
+      --unix-socket "$SOCKET_PATH" \
+      "${static_args[@]}" \
+      >> "$LOG_FILE" 2>&1 &
+
+  local child_pid=$!
+  echo "$child_pid" > "$PID_FILE"
+
+  # 等待 Unix Socket 创建就绪，最多 60 秒
+  local count=0
+  while [ "$count" -lt 60 ]; do
+    if [ -S "$SOCKET_PATH" ]; then
+      # 确保 fnOS 统一网关可连接该 Socket
+      chmod 660 "$SOCKET_PATH" 2>/dev/null || true
+      log_msg "Started successfully, pid=${child_pid}, socket=${SOCKET_PATH}"
+      return 0
+    fi
+    if ! is_running; then
+      fail "应用启动后立即退出，请查看日志 ${LOG_FILE}。"
+    fi
+    sleep 1
+    count=$((count + 1))
+  done
+
+  # 超时回滚：清理僵尸进程与残余 Socket
+  stop_app >/dev/null 2>&1 || true
+  fail "应用在 60 秒内未就绪，请查看日志 ${LOG_FILE}。"
+}
+
+stop_app() {
+  log_msg "Stopping Ghost Downloader"
+
+  if [ -f "$PID_FILE" ]; then
+    local pid
+    pid="$(head -n 1 "$PID_FILE" | tr -d '[:space:]')"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      kill -TERM "$pid" 2>/dev/null || true
+      local count=0
+      while kill -0 "$pid" 2>/dev/null && [ "$count" -lt 30 ]; do
+        sleep 1
+        count=$((count + 1))
+      done
+      if kill -0 "$pid" 2>/dev/null; then
+        log_msg "Graceful stop timed out (30s), sending SIGKILL to pid=${pid}"
+        kill -KILL "$pid" 2>/dev/null || true
+      fi
+    fi
+    rm -f "$PID_FILE"
+  fi
+
+  rm -f "$SOCKET_PATH"
+  return 0
+}
+
+case "${1:-}" in
+  start)
+    start_app
+    ;;
+  stop)
+    stop_app
+    ;;
+  status)
+    if is_running; then
+      exit 0
+    fi
+    exit 3
+    ;;
+  *)
+    echo "Unknown command: ${1:-}" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    exit 1
+    ;;
+esac

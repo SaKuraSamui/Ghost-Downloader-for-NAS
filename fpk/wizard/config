@@ -1,0 +1,23 @@
+[
+  {
+    "stepTitle": "Ghost Downloader 设置",
+    "items": [
+      {
+        "type": "switch",
+        "field": "wizard_enable_extension",
+        "label": "启用浏览器扩展服务",
+        "initValue": "true"
+      },
+      {
+        "type": "text",
+        "field": "wizard_extension_port",
+        "label": "浏览器扩展端口",
+        "initValue": "14370",
+        "description": "有效范围 1024-65535。",
+        "rules": [
+          { "pattern": "^[0-9]+$", "message": "只能填数字" }
+        ]
+      }
+    ]
+  }
+]

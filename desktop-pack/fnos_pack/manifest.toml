@@ -1,0 +1,8 @@
+[pack]
+id = "fnos_pack"
+name = "飞牛 NAS 互联"
+entry = "pack.py"
+class = "FnosPack"
+dependencies = []
+version = "0.1.0"
+gdMinVersion = "4.6.0"

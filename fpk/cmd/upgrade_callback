@@ -1,0 +1,28 @@
+#!/bin/bash
+# 升级后钩子：补齐新版运行时权限、核对并按需恢复数据备份、清理旧 Socket。
+
+set -u
+
+DATA_DIR="${TRIM_PKGVAR}"
+RUNTIME="${TRIM_APPDEST}/runtime"
+
+# 补齐新包中 runtime/bin/* 与 *.so* 的执行权限
+if [ -d "${RUNTIME}/bin" ]; then
+  chmod +x "${RUNTIME}/bin/"* 2>/dev/null || true
+fi
+if [ -d "${RUNTIME}/lib" ]; then
+  find "${RUNTIME}/lib" -name '*.so*' -type f -exec chmod +x {} + 2>/dev/null || true
+fi
+
+if [ ! -f "${DATA_DIR}/tasks.jsonl" ] && [ -f "${DATA_DIR}/tasks.jsonl.bak" ]; then
+  cp -f "${DATA_DIR}/tasks.jsonl.bak" "${DATA_DIR}/tasks.jsonl" 2>/dev/null || true
+fi
+if [ ! -f "${DATA_DIR}/UserConfig.json" ] && [ -f "${DATA_DIR}/UserConfig.json.bak" ]; then
+  cp -f "${DATA_DIR}/UserConfig.json.bak" "${DATA_DIR}/UserConfig.json" 2>/dev/null || true
+fi
+
+# 清理可能残留的旧版 Socket
+rm -f "${TRIM_APPDEST}/app.sock"
+echo "${TRIM_APPVER:-unknown}" > "${DATA_DIR}/installed_version" 2>/dev/null || true
+
+exit 0

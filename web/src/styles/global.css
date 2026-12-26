@@ -1,0 +1,83 @@
+@import "tailwindcss";
+@import "./md3-tokens.css";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--md-sys-font-sans);
+    background-color: var(--md-sys-color-surface);
+    color: var(--md-sys-color-on-surface);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: var(--md-sys-color-outline-variant);
+  }
+
+  button,
+  input,
+  textarea,
+  select {
+    font-family: inherit;
+    color: inherit;
+  }
+
+  /* Subtle MD3 scrollbars */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-color: color-mix(in srgb, var(--md-sys-color-outline) 35%, transparent);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in srgb, var(--md-sys-color-outline) 60%, transparent);
+  }
+}
+
+.md3-anchor-highlight {
+  animation: md3-anchor-pulse 1.6s var(--md-sys-motion-easing-emphasized-decelerate);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* MD3 Expressive Segmented List Card corners (matches Android SettingSection + ListItemDefaults.shapes) */
+.md3-segmented-group > * {
+  border-radius: 4px;
+  overflow: hidden;
+}
+.md3-segmented-group > :first-child {
+  border-top-left-radius: 20px;
+  border-top-right-radius: 20px;
+}
+.md3-segmented-group > :last-child {
+  border-bottom-left-radius: 20px;
+  border-bottom-right-radius: 20px;
+}
+.md3-segmented-group > :only-child {
+  border-radius: 20px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
