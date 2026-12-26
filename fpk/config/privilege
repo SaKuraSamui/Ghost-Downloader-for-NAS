@@ -1,0 +1,7 @@
+{
+  "defaults": {
+    "run-as": "package"
+  },
+  "username": "com.xychr.ghostdownloader",
+  "groupname": "com.xychr.ghostdownloader"
+}
