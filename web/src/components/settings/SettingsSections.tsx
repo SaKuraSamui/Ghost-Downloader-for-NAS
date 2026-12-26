@@ -5,6 +5,7 @@ import { translate } from "../../i18n";
 import { BUILTIN_PACKS, formatPackDisplayName, getPackUi, SchemaPackSettings } from "../../packs/registry";
 import type { LanguageCode, SettingRange, Settings, ThemeMode } from "../../types/bridge";
 import { copyToClipboard } from "../../utils/clipboard";
+import { formatTaskError } from "../../utils/format";
 import { Button, IconButton } from "../md3/Button";
 import { Icon } from "../md3/Icon";
 import {
@@ -213,9 +214,9 @@ interface UpstreamRuntime {
   id: string; name: string; title?: string; description?: string;
   canInstall?: boolean; isInstalled?: boolean; hasUpdate?: boolean;
   isBusy?: boolean; isInstalling?: boolean; progress?: number;
-  version?: string; detail?: string; latestVersion?: string; error?: { message?: string } | null;
+  version?: string; detail?: string; latestVersion?: string; error?: { message?: string; params?: Record<string, unknown> } | null;
 }
-interface Aria2ListenState { status?: string; port?: number; error?: { message?: string } | null }
+interface Aria2ListenState { status?: string; port?: number; error?: { message?: string; params?: Record<string, unknown> } | null }
 
 export function IdentitySettingsSection({ activeAnchor }: SectionProps) {
   const settings = useAppStore((s) => s.settings);
@@ -297,7 +298,7 @@ export function RuntimesSettingsSection({ activeAnchor }: SectionProps) {
         const subtitle = rt.isInstalling
           ? `正在安装${rt.progress != null ? ` ${Math.round(rt.progress)}%` : "…"}`
           : rt.error?.message
-            ? `错误：${rt.error.message}`
+            ? `错误：${formatTaskError(rt.error)}`
             : rt.isInstalled
               ? `已安装 ${rt.version || ""}${rt.hasUpdate && rt.latestVersion ? ` (可更新至 ${rt.latestVersion})` : ""}${rt.detail ? ` · ${rt.detail}` : ""}`
               : rt.detail || rt.description || "未安装";
@@ -332,7 +333,7 @@ export function ServiceSettingsSection({ activeAnchor }: SectionProps) {
   const aria2Sub = aria2Status === "listening" || aria2Status === "on" || aria2Status === "running"
     ? `${translate(language, "serviceListening")} · 端口 ${aria2State?.port || settings.aria2RpcPort || 16800}`
     : aria2Status === "failed"
-      ? `${translate(language, "serviceFailed")}${aria2State?.error?.message ? `：${aria2State.error.message}` : ""}`
+      ? `${translate(language, "serviceFailed")}${aria2State?.error?.message ? `：${formatTaskError(aria2State.error)}` : ""}`
       : translate(language, "serviceIdle");
 
   const peerEnabled = Boolean(settings.isPeerLinkEnabled ?? peerLink?.enabled ?? true);

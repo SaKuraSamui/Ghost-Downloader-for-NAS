@@ -5,7 +5,7 @@ import { translate } from "../../i18n";
 import { getPackUi } from "../../packs/registry";
 import type { TaskDetail } from "../../types/bridge";
 import { copyToClipboard } from "../../utils/clipboard";
-import { formatSize, formatSizeProgress, formatSpeed, formatTimestamp } from "../../utils/format";
+import { formatSize, formatSizeProgress, formatSpeed, formatTaskError, formatTimestamp } from "../../utils/format";
 import { Sheet } from "../md3/Sheet";
 import { Button, IconButton } from "../md3/Button";
 import { Icon } from "../md3/Icon";
@@ -111,7 +111,7 @@ export function TaskDetailSheet({ taskId, onClose, onRequestDelete, onRequestChe
             {!isCompleted && merged.status !== "FAILED" && merged.progressMode !== "hidden" && (
               <WavyProgress progress={merged.progress} status={merged.status} indeterminate={merged.progressMode === "indeterminate"} />
             )}
-            {merged.error && <div className="rounded-[12px] bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)] px-3 py-2 text-xs">{merged.error.message}</div>}
+            {merged.error && <div className="rounded-[12px] bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)] px-3 py-2 text-xs">{formatTaskError(merged.error)}</div>}
           </div>
 
           <div className="flex flex-wrap gap-2">

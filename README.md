@@ -60,11 +60,37 @@
 
 ### 1. Docker 部署（全 NAS 推荐）
 
-下载仓库根目录的 [`docker-compose.yml`](docker-compose.yml)，按需修改挂载目录与可选登录凭据（`GD_USERNAME` / `GD_PASSWORD`）后启动：
+支持 **在线拉取** 与 **离线镜像包导入** 两种部署方式，适配群晖 / 威联通 / Unraid / TrueNAS / 绿联 / 飞牛等任意 Docker 主机：
+
+#### 方式一：在线拉取（推荐）
+
+下载 [`docker-compose.yml`](docker-compose.yml)，按需修改挂载目录与可选登录凭据（`GD_USERNAME` / `GD_PASSWORD`）后直接启动：
 
 ```bash
 docker compose up -d
 ```
+
+或使用单行 `docker run` 快速启动：
+
+```bash
+docker run -d --name ghost-downloader --restart unless-stopped \
+  -p 8080:8080 -p 14371:14371 -p 6800:6800 \
+  -e PUID=1000 -e PGID=1000 -e TZ=Asia/Shanghai \
+  -v ./config:/config -v ./downloads:/downloads \
+  ghcr.io/sakurasamui/ghost-downloader-nas:latest
+```
+
+#### 方式二：离线镜像包导入（适合无法直连 GHCR 的网络环境）
+
+前往 [Releases](https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases) 下载对应架构的离线镜像包（`amd64` / `arm64`）与 `docker-compose.yml`，导入后直接启动即可（镜像标签与 `docker-compose.yml` 完全一致）：
+
+```bash
+# x86_64 架构（ARM64 请替换为 linux-arm64.tar.gz）
+docker load -i ghost-downloader-nas-4.7.1-linux-amd64.tar.gz
+docker compose up -d
+```
+
+> 也可在群晖 / 威联通 / 飞牛 / 绿联的 Docker 图形界面中选择「本地导入镜像」直接导入该 `.tar.gz` 文件。
 
 * 默认端口：`8080`（WebUI 管理界面，支持单端口复用 Peer Link）、`14371`（桌面端直连）、`6800`（可选 Aria2 RPC）。
 * 核心卷挂载：`./config:/config`（配置、任务记录与运行组件）、`./downloads:/downloads`（下载目录，可在 `GD_DOWNLOAD_ROOTS` 中配置多目录）。

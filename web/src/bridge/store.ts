@@ -4,7 +4,7 @@ import type {
   Aria2RpcState, CategoryState, ConnectionStatus, DraftProjection, LanguageCode, NameConflict,
   NoticeEvent, PackDiscoveryEntry, PeerLinkState, PeerPairRequest, PlatformKind, SettingRange, Settings, SortField, TaskUiState, ThemeMode, UiMode,
 } from "../types/bridge";
-import { formatSize } from "../utils/format";
+import { formatSize, formatTaskError } from "../utils/format";
 
 const readLS = <T>(k: string, fb: T): T => {
   try { const r = localStorage.getItem(`gd.pref.${k}`); return r === null ? fb : (JSON.parse(r) as T); }
@@ -181,18 +181,19 @@ export const useAppStore = create<AppStore>((set, get) => {
             get().showSnackbar(`已接管 ${n.count ?? 1} 个新下载链接，请确认`);
             return;
           }
+          const detail = formatTaskError(n as { message?: string; params?: Record<string, unknown> });
           const msg = (() => {
             switch (n.kind) {
               case "taskCompleted": return `下载完成：${n.name ?? ""}`;
-              case "taskFailed": return `下载失败：${n.name ?? ""}${n.message ? `（${n.message}）` : ""}`;
-              case "taskEditFailed": return `修改任务失败：${n.name ?? ""}${n.message ? `（${n.message}）` : ""}`;
+              case "taskFailed": return `下载失败：${n.name ?? ""}${detail ? `（${detail}）` : ""}`;
+              case "taskEditFailed": return `修改任务失败：${n.name ?? ""}${detail ? `（${detail}）` : ""}`;
               case "diskSpace": return `磁盘空间不足（可用 ${formatSize(n.free ?? 0)}，需要 ${formatSize(n.needed ?? 0)}）`;
               case "overwriteFailed": return `覆盖同名文件失败：${n.name ?? ""}`;
-              case "parseFailed": return `链接解析失败：${n.url ?? ""}${n.message ? `（${n.message}）` : ""}`;
+              case "parseFailed": return `链接解析失败：${n.url ?? ""}${detail ? `（${detail}）` : ""}`;
               case "restartRequired": return "部分设置需要重启应用后生效";
               case "checksumCompleted": return `校验计算完成：${n.name ?? ""}`;
               case "checksumFailed": return `校验计算失败：${n.name ?? ""}`;
-              default: return n.message || n.kind || "";
+              default: return detail || n.kind || "";
             }
           })();
           if (msg) get().showSnackbar(msg, n.action);

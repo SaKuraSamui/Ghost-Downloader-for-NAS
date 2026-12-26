@@ -824,3 +824,56 @@ async def test_fnos_pack_restart_persistence_and_auto_connect(tmp_path: Path) ->
     finally:
         cfg.set(cfg.peerLinkToken, old_token, save=False)
         cfg.set(cfg.peerLinkPort, old_port, save=False)
+
+
+def test_fnos_pack_error_detail_interpolation_and_retry_rpc() -> None:
+    """Regression (#574): _formatRemoteError interpolates {detail} and _onRetryUrl calls refreshDraft."""
+    script = f"""
+    import asyncio, sys
+    from pathlib import Path
+    from PySide6.QtWidgets import QApplication
+    from app.models.pack import PackManifest
+    from app.loader import loadManifest
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    pack = loadManifest(PackManifest.fromDir(Path({str(PACK_DIR)!r})))
+    from fnos_pack.draft_panel import _formatRemoteError, NasDraftController
+
+    # 1. detail placeholder interpolation
+    rendered = _formatRemoteError({{"message": "发生了意外错误：{{detail}}", "params": {{"detail": "Connection refused"}}}})
+    assert "Connection refused" in rendered and "{{detail}}" not in rendered, rendered
+
+    # Missing params fallback must never leak raw {{detail}}
+    rendered_missing = _formatRemoteError({{"message": "发生了意外错误: {{detail}}", "params": {{}}}})
+    assert "{{detail}}" not in rendered_missing, rendered_missing
+
+    # 2. _onRetryUrl calls refreshDraft(url, "remote")
+    calls = []
+    coros = []
+    class _StubClient:
+        isConnected = True
+        async def rpc(self, method, *args):
+            calls.append((method, args))
+            return None
+        def runAsync(self, coro, **kwargs):
+            coros.append(coro)
+
+    from types import SimpleNamespace
+    stub = SimpleNamespace(
+        _client=_StubClient(),
+        _dialog=SimpleNamespace(progressBar=SimpleNamespace(show=lambda: None)),
+        _onNasParseFailed=lambda e: None,
+    )
+
+    async def _run():
+        NasDraftController._onRetryUrl(stub, "https://gitb.com/demo")
+        assert len(coros) == 1
+        await coros[0]
+
+    asyncio.run(_run())
+    assert calls == [("refreshDraft", ("https://gitb.com/demo", "remote"))], calls
+    print("ERROR_INTERP_AND_RETRY_RPC_OK")
+    """
+    res = _run_gd3_subprocess(script)
+    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ERROR_INTERP_AND_RETRY_RPC_OK" in res.stdout

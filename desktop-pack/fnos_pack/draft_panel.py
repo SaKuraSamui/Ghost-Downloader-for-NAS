@@ -42,17 +42,46 @@ from qfluentwidgets import (
 
 from app.config.cfg import cfg
 from app.format import toReadableSize
+from app.i18n import toLocalizedError
 from app.view.cards.draft_cards import FailedDraftCard
 from app.view.components.labels import EditableLabel, ElidedLabel
 from app.view.components.range_slider import RangeSlider
 from app.view.components.track_bar import MenuTrackButton, TrackButton
 
 from .setting_page import NasFolderDialog, serverStatusDotIcon
+from .task import _parseError
 
 if TYPE_CHECKING:
     from app.view.dialogs.task_draft import TaskDraftDialog
 
 MENU_ROW_HEIGHT = 36
+
+
+def _formatRemoteError(error: Any) -> str:
+    """Format a remote TaskError dict/object with params interpolation and safe fallback."""
+    if error is None:
+        return ""
+    parsed = _parseError(error)
+    text = ""
+    if parsed is not None:
+        try:
+            text = toLocalizedError(parsed)
+        except Exception:
+            text = parsed.message
+            if parsed.params:
+                for k, v in parsed.params.items():
+                    text = text.replace(f"{{{k}}}", str(v))
+    elif isinstance(error, dict):
+        text = str(error.get("message") or "")
+        params = error.get("params")
+        if isinstance(params, dict):
+            for k, v in params.items():
+                text = text.replace(f"{{{k}}}", str(v))
+    else:
+        text = str(error)
+
+    text = text.replace("：{detail}", "").replace(": {detail}", "").replace("{detail}", "").strip()
+    return text or "解析失败"
 
 
 def _formatOptionLabel(option: dict[str, Any]) -> str:
@@ -646,6 +675,7 @@ class NasDraftController(QObject):
         self._openNasSettings = openNasSettings
         self._mode = "pc"
         self._lastSentUrls: list[str] = []
+        self._lastUrlTextLen = 0
         self._confirming = False
 
         self._coverCache: dict[str, QPixmap] = {}
@@ -663,7 +693,7 @@ class NasDraftController(QObject):
 
         self._nasParseTimer = QTimer(self)
         self._nasParseTimer.setSingleShot(True)
-        self._nasParseTimer.setInterval(350)
+        self._nasParseTimer.setInterval(200)
         self._nasParseTimer.timeout.connect(self._sendUrlsToNas)
 
         self._subworkerTimer = QTimer(self)
@@ -849,6 +879,7 @@ class NasDraftController(QObject):
         self._setMode(mode)
 
     def onDialogShown(self) -> None:
+        self._lastUrlTextLen = len(self._dialog.urlEdit.toPlainText())
         # Refresh saved PC defaults after TaskDraftDialog.optionGroup.reset() ran
         if self._mode == "pc":
             if self._picker is not None:
@@ -1045,7 +1076,7 @@ class NasDraftController(QObject):
             error = item.get("error")
             if error:
                 failCount += 1
-                errMsg = str(error.get("message") if isinstance(error, dict) else error)
+                errMsg = _formatRemoteError(error)
                 card = FailedDraftCard(url, errMsg, self._dialog.draftGroup.scrollWidget)
                 card.refreshRequested.connect(lambda u=url: self._onRetryUrl(u))
                 self._dialog.draftGroup.addCard(url, card)
@@ -1191,19 +1222,45 @@ class NasDraftController(QObject):
         self._retryAllUrls()
 
     def _onUrlTextChanged(self) -> None:
+        text = self._dialog.urlEdit.toPlainText()
+        delta = len(text) - self._lastUrlTextLen
+        self._lastUrlTextLen = len(text)
         if self._mode != "nas":
             return
         self._dialog._parseTimer.stop()
         if not self._client.isConnected:
             return
-        self._nasParseTimer.start()
+        if self._dialog._urls():
+            self._dialog.progressBar.show()
+        isPastedUrl = delta >= 8 and any(scheme in text for scheme in ("://", "magnet:", "ed2k:"))
+        self._nasParseTimer.start(50 if isPastedUrl else 200)
 
     def _retryAllUrls(self) -> None:
+        if not self._client.isConnected:
+            return
+        draftState = getattr(self._client, "draftState", {}) or {}
+        items = draftState.get("items") if isinstance(draftState, dict) else []
+        hasFailed = any(isinstance(it, dict) and it.get("error") for it in (items or []))
+        if hasFailed and self._dialog._urls() == self._lastSentUrls:
+            self._dialog.progressBar.show()
+            self._client.runAsync(
+                self._client.rpc("refreshDraft", "", "remote"),
+                failed=self._onNasParseFailed,
+                owner=self,
+            )
+            return
         self._lastSentUrls = []
         self._sendUrlsToNas()
 
     def _onRetryUrl(self, url: str) -> None:
-        self._client.runAsync(self._client.parseUrls([url]), owner=self)
+        if not self._client.isConnected or not url:
+            return
+        self._dialog.progressBar.show()
+        self._client.runAsync(
+            self._client.rpc("refreshDraft", url, "remote"),
+            failed=self._onNasParseFailed,
+            owner=self,
+        )
 
     def _sendUrlsToNas(self) -> None:
         if self._mode != "nas" or not self._client.isConnected:
@@ -1227,7 +1284,7 @@ class NasDraftController(QObject):
         self._dialog.progressBar.hide()
         InfoBar.error(
             self.tr("NAS 解析失败"),
-            str(error),
+            _formatRemoteError(error),
             duration=4000,
             position=InfoBarPosition.BOTTOM_RIGHT,
             parent=self._dialog._dialogParent(),
@@ -1431,6 +1488,7 @@ class NasDraftController(QObject):
 
     def _closeDialogCleanly(self, code: int) -> None:
         self._dialog.urlEdit.clear()
+        self._lastUrlTextLen = 0
         self._dialog._parseTimer.stop()
         self._dialog.progressBar.hide()
         self._clearDraftGroup()

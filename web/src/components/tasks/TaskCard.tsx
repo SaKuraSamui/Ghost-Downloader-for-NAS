@@ -6,7 +6,7 @@ import { useAppStore } from "../../bridge/store";
 import { translate } from "../../i18n";
 import { getPackUi } from "../../packs/registry";
 import { copyToClipboard } from "../../utils/clipboard";
-import { estimateRemaining, formatSizeProgress, formatSpeed, formatTimestamp } from "../../utils/format";
+import { estimateRemaining, formatSizeProgress, formatSpeed, formatTaskError, formatTimestamp } from "../../utils/format";
 import { Dialog } from "../md3/Dialog";
 import { Icon, type IconName } from "../md3/Icon";
 import { Button, IconButton } from "../md3/Button";
@@ -65,7 +65,7 @@ export function TaskCard({
 
   const statusPrimary = task.checksumProgress != null
     ? `校验中 ${task.checksumProgress}%`
-    : isFailed ? (task.error?.message || translate(language, "statusFailed"))
+    : isFailed ? (formatTaskError(task.error) || translate(language, "statusFailed"))
     : isCompleted ? (task.isFileMissing ? translate(language, "statusMissing") : task.completedAt ? `${translate(language, "statusCompleted")} · ${formatTimestamp(task.completedAt)}` : translate(language, "statusCompleted"))
     : isRunning ? translate(language, "statusRunning")
     : task.statusText || translate(language, isWaiting ? "statusWaiting" : "statusPaused");

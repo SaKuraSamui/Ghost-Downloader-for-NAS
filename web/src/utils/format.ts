@@ -54,3 +54,22 @@ export function isValidPath(path: string): boolean {
   const trimmed = path.trim();
   return trimmed.length > 0 && !trimmed.includes("\0");
 }
+
+export function formatTaskError(
+  err?: { message?: string; params?: Record<string, unknown> } | string | null
+): string {
+  if (!err) return "";
+  if (typeof err === "string") {
+    return err.replace(/[:：]\s*\{detail\}\s*$/i, "").replace(/\{detail\}/gi, "").trim();
+  }
+  let msg = String(err.message ?? "");
+  const params = err.params;
+  if (params && typeof params === "object") {
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null) {
+        msg = msg.split(`{${k}}`).join(String(v));
+      }
+    }
+  }
+  return msg.replace(/[:：]\s*\{detail\}\s*$/i, "").replace(/\{detail\}/gi, "").trim();
+}

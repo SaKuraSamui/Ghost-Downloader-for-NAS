@@ -6,7 +6,7 @@ import { DraftControlsBar, DraftCoverThumbnail } from "../../packs/DraftPackCont
 import { sendDraftAction, type DraftControl } from "../../packs/draftHelpers";
 import { formatPackDisplayName, getPackUi } from "../../packs/registry";
 import type { DraftItem } from "../../types/bridge";
-import { formatSize, isValidPath } from "../../utils/format";
+import { formatSize, formatTaskError, isValidPath } from "../../utils/format";
 import { NasFolderPicker } from "../common/NasFolderPicker";
 import { Button, IconButton } from "../md3/Button";
 import { Dialog } from "../md3/Dialog";
@@ -175,10 +175,10 @@ export function DraftModal({ open, onOpenChange, initialUrls }: DraftModalProps)
               const val = e.target.value;
               setUrlsText(val);
               if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
-              debounceRef.current = window.setTimeout(() => void triggerParse(val, folder, threads), 1000);
+              debounceRef.current = window.setTimeout(() => void triggerParse(val, folder, threads), 350);
             }}
             placeholder={translate(language, "urlInputPlaceholder")}
-            helperText="输入链接后自动解析（1 秒防抖），支持 Bilibili / YouTube / 磁力 / 直链，每行一个"
+            helperText="输入链接后自动解析（350ms 防抖），支持 Bilibili / YouTube / 磁力 / 直链，每行一个"
             disabled={working}
           />
 
@@ -197,7 +197,7 @@ export function DraftModal({ open, onOpenChange, initialUrls }: DraftModalProps)
                   const packUi = getPackUi(item.packId);
                   const controls = Array.isArray(item.packFields?.controls) ? (item.packFields.controls as DraftControl[]) : [];
                   const probingKinds = ((item as DraftItem & { probingKinds?: string[] }).probingKinds) ?? [];
-                  const probeErrors = ((item as DraftItem & { probeErrors?: Record<string, { message?: string }> }).probeErrors) ?? {};
+                  const probeErrors = ((item as DraftItem & { probeErrors?: Record<string, { message?: string; params?: Record<string, unknown> }> }).probeErrors) ?? {};
                   const canInteract = !working && !item.isParsing && !item.error;
                   const selectedFileCount = item.files.filter((f) => f.isSelected).length;
                   const matchedCat = categories.categories.find((c) => c.categoryId === item.categoryId);
@@ -236,7 +236,7 @@ export function DraftModal({ open, onOpenChange, initialUrls }: DraftModalProps)
                         </div>
                       ) : item.error ? (
                         <div className="flex items-center justify-between gap-2 rounded-[12px] bg-[var(--md-sys-color-error-container)]/35 px-3 py-2">
-                          <span className="text-xs text-[var(--md-sys-color-error)] break-words flex-1">{item.error.message}</span>
+                          <span className="text-xs text-[var(--md-sys-color-error)] break-words flex-1">{formatTaskError(item.error) || "解析失败"}</span>
                           <Button size="sm" variant="text" disabled={working} onClick={() => void bridge.invoke("refreshDraft", item.url)}>{translate(language, "actionRetry")}</Button>
                         </div>
                       ) : (
@@ -249,7 +249,7 @@ export function DraftModal({ open, onOpenChange, initialUrls }: DraftModalProps)
                           )}
                           {Object.entries(probeErrors).map(([kind, err]) => (
                             <div key={kind} className="flex items-center justify-between gap-2 text-xs text-[var(--md-sys-color-error)] bg-[var(--md-sys-color-error-container)]/40 rounded-[10px] px-3 py-1.5">
-                              <span className="truncate flex-1">{err?.message || `探测 ${kind} 失败`}</span>
+                              <span className="truncate flex-1">{formatTaskError(err) || `探测 ${kind} 失败`}</span>
                               <Button size="sm" variant="text" onClick={() => void runBridge(() => sendDraftAction(item.url, "probe", kind))}>重试</Button>
                             </div>
                           ))}
