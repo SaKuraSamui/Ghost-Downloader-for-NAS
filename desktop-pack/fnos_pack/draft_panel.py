@@ -47,7 +47,7 @@ from app.view.components.labels import EditableLabel, ElidedLabel
 from app.view.components.range_slider import RangeSlider
 from app.view.components.track_bar import MenuTrackButton, TrackButton
 
-from .setting_page import NasFolderDialog
+from .setting_page import NasFolderDialog, serverStatusDotIcon
 
 if TYPE_CHECKING:
     from app.view.dialogs.task_draft import TaskDraftDialog
@@ -710,6 +710,7 @@ class NasDraftController(QObject):
         self.serverCombo.setFixedHeight(26)
         self.serverCombo.setMinimumWidth(120)
         self.serverCombo.setMaximumWidth(180)
+        self.serverCombo.setIconSize(QSize(12, 12))
         self.serverCombo.hide()
 
         # Insert vertically centered right after titleLabel so headerLayout height never changes
@@ -797,8 +798,11 @@ class NasDraftController(QObject):
             self.serverCombo.clear()
             for prof in profiles:
                 client = self._cluster.clientById(prof.id)
-                dot = "● " if (client is not None and client.isConnected) else "○ "
-                self.serverCombo.addItem(f"{dot}{prof.displayName}", userData=prof.id)
+                self.serverCombo.addItem(
+                    prof.displayName,
+                    icon=serverStatusDotIcon(client),
+                    userData=prof.id,
+                )
             targetId = self._selectedServerId or self._cluster.activeServerId
             idx = self.serverCombo.findData(targetId)
             if idx < 0 and self.serverCombo.count() > 0:

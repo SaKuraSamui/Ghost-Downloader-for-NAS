@@ -3,8 +3,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QSignalBlocker, QSize, Qt
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QRectF, QSignalBlocker, QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QListWidgetItem,
@@ -148,6 +148,39 @@ def _friendlyFieldTitle(key: str) -> str:
 
 def _platformLabel(platform: Any) -> str:
     return "Docker NAS" if str(platform or "").strip().lower() == "docker" else "飞牛 fnOS"
+
+
+_STATUS_DOT_CACHE: dict[str, QIcon] = {}
+
+
+def serverStatusDotIcon(client: Any) -> QIcon:
+    """Return a crisp vector-antialiased 8px status dot QIcon (12x12 @2x)."""
+    if client is not None and bool(getattr(client, "isConnected", False)):
+        key, colorHex = "connected", "#22C55E"
+    elif client is not None and (
+        bool(getattr(client, "isConnecting", False)) or bool(getattr(client, "isReconnecting", False))
+    ):
+        key, colorHex = "connecting", "#F59E0B"
+    else:
+        key, colorHex = "disconnected", "#8E95A2"
+
+    cached = _STATUS_DOT_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    pix = QPixmap(24, 24)
+    pix.setDevicePixelRatio(2.0)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(colorHex))
+    painter.drawEllipse(QRectF(2.0, 2.0, 8.0, 8.0))
+    painter.end()
+
+    icon = QIcon(pix)
+    _STATUS_DOT_CACHE[key] = icon
+    return icon
 
 
 def _runtimeIcon(runtime: dict[str, Any]) -> FluentIcon:
@@ -588,6 +621,7 @@ class NasSettingPage(QWidget):
 
         self.serverCombo = ComboBox(self._serverActionsWidget)
         self.serverCombo.setMinimumWidth(190)
+        self.serverCombo.setIconSize(QSize(12, 12))
         self.addServerBtn = ToolButton(FluentIcon.ADD, self._serverActionsWidget)
         self.addServerBtn.setToolTip(self.tr("添加服务器"))
         self.addServerBtn.installEventFilter(ToolTipFilter(self.addServerBtn))
@@ -1022,8 +1056,11 @@ class NasSettingPage(QWidget):
             self.serverCombo.clear()
             for prof in profiles:
                 client = self._cluster.clientById(prof.id)
-                dot = "● " if (client is not None and client.isConnected) else "○ "
-                self.serverCombo.addItem(f"{dot}{prof.displayName}", userData=prof.id)
+                self.serverCombo.addItem(
+                    prof.displayName,
+                    icon=serverStatusDotIcon(client),
+                    userData=prof.id,
+                )
             idx = self.serverCombo.findData(activeId)
             if idx >= 0:
                 self.serverCombo.setCurrentIndex(idx)
