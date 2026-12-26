@@ -661,7 +661,7 @@ def test_nas_setting_page_native_layout_and_runtimes() -> None:
     assert "vv0.2.0" not in joined, joined
     assert "v0.2.0" in joined, joined
     assert "Kelpie" in joined and "yt-dlp" in joined and "FFmpeg" in joined, joined
-    assert "待安装" in joined, joined
+    assert "未安装" in joined, joined
     assert "42%" in joined, joined
 
     # Search filter smoke
@@ -681,7 +681,7 @@ def test_nas_setting_page_native_layout_and_runtimes() -> None:
         app.processEvents()
         rows = page.groupNav._rows
         active_texts = [r.text() for r in rows if r.isVisible() and r.isChecked()]
-        assert active_texts and "运行组件" in active_texts[-1], (active_texts, [r.text() for r in rows if r.isVisible()])
+        assert active_texts and "外部运行时" in active_texts[-1], (active_texts, [r.text() for r in rows if r.isVisible()])
     print("NATIVE_SETTING_PAGE_REGRESSION_OK")
     """
     res = _run_gd3_subprocess(script)
@@ -877,3 +877,299 @@ def test_fnos_pack_error_detail_interpolation_and_retry_rpc() -> None:
     res = _run_gd3_subprocess(script)
     assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ERROR_INTERP_AND_RETRY_RPC_OK" in res.stdout
+
+
+def test_fnos_pack_and_webui_no_ai_punctuation() -> None:
+    """Regression (#585/#590): ensure zero banned AI punctuation across desktop-pack, web/src, README, fpk/manifest."""
+    import re
+
+    banned = re.compile(r"[「」『』·•‧・—]")
+    targets = (
+        list(PACK_DIR.rglob("*"))
+        + list((REPO_ROOT / "web" / "src").rglob("*"))
+        + [REPO_ROOT / "README.md", REPO_ROOT / "fpk" / "manifest"]
+    )
+    hits: list[str] = []
+    for p in targets:
+        if not p.is_file() or p.suffix.lower() in {".png", ".jpg", ".jpeg", ".ico", ".svg", ".pyc"}:
+            continue
+        for lineno, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+            if banned.search(line):
+                hits.append(f"{p.relative_to(REPO_ROOT)}:{lineno}: {line.strip()[:80]}")
+    assert not hits, "Banned punctuation found:\n" + "\n".join(hits[:15])
+
+
+def test_fnos_pack_connection_failure_infobar_per_server() -> None:
+    """Regression (#593): each failed server pops its own native bottom-right InfoBar once,
+    skips manual disconnect, auto-closes on reconnect, and '前往设置' switches active server."""
+    script = f"""
+    import sys
+    from pathlib import Path
+    from PySide6.QtWidgets import QApplication, QWidget
+    from qfluentwidgets import FluentIcon, NavigationInterface, NavigationItemPosition, PushButton
+
+    from app.models.pack import PackManifest
+    from app.loader import loadManifest
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    pack = loadManifest(PackManifest.fromDir(Path({str(PACK_DIR)!r})))
+    from fnos_pack.config import ServerProfile
+    from fnos_pack.window_hook import WindowHook
+
+    # Set up 2 remembered servers
+    p1 = ServerProfile(id="srv_fnos", name="客厅 fnOS", url="http://192.168.1.10:14371", token="tok1", autoConnect=True)
+    p2 = ServerProfile(id="srv_docker", name="群晖 Docker", url="http://192.168.1.20:8080", token="tok2", autoConnect=False)
+    pack.cluster.addServer(p1, select=True)
+    pack.cluster.addServer(p2, select=False)
+    if "srv_default" in [p.id for p in pack.cluster.profiles]:
+        pack.cluster.removeServer("srv_default")
+
+    opened = []
+    class MainWindow(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.resize(1000, 700)
+            self.navigationInterface = NavigationInterface(self, showMenuButton=False, showReturnButton=False)
+            self.navigationInterface.addItem(
+                routeKey="SettingPage",
+                icon=FluentIcon.SETTING,
+                text="设置",
+                position=NavigationItemPosition.BOTTOM,
+            )
+            self.stackedWidget = QWidget(self)
+        def _showPage(self, routeKey, factory):
+            opened.append((routeKey, pack.cluster.activeServerId))
+
+    mw = MainWindow()
+    mw.show()
+    app.processEvents()
+
+    hook = WindowHook(pack)
+    hook._attachMainWindow(mw)
+
+    # 1. Both servers fail -> 2 independent InfoBars, countdown stripped
+    pack.cluster.connectionChanged.emit("srv_fnos", False, "无法连接到 192.168.1.10:14371 (连接超时)，3s 后重试")
+    pack.cluster.connectionChanged.emit("srv_docker", False, "配对令牌无效，请重新配对或更新令牌")
+    app.processEvents()
+
+    assert set(hook._failedBars.keys()) == {{"srv_fnos", "srv_docker"}}, hook._failedBars.keys()
+    bar1 = hook._failedBars["srv_fnos"]
+    bar2 = hook._failedBars["srv_docker"]
+    assert bar1.title == "客厅 fnOS 自动连接失败", bar1.title
+    assert "3s 后重试" not in bar1.content and "连接超时" in bar1.content, bar1.content
+    assert bar2.title == "群晖 Docker 连接失败", bar2.title
+    assert "配对令牌无效" in bar2.content, bar2.content
+
+    # 2. Repeated backoff failure on srv_fnos must NOT spam a second InfoBar
+    pack.cluster.connectionChanged.emit("srv_fnos", False, "无法连接到 192.168.1.10:14371 (连接超时)，10s 后重试")
+    app.processEvents()
+    assert hook._failedBars["srv_fnos"] is bar1
+
+    # 3. Reconnect success on srv_fnos auto-closes bar1 while keeping bar2
+    pack.cluster.connectionChanged.emit("srv_fnos", True, "已连接 客厅 fnOS")
+    app.processEvents()
+    assert "srv_fnos" not in hook._failedBars and "srv_docker" in hook._failedBars
+
+    # 4. Manual disconnect must NOT pop an InfoBar
+    pack.cluster.connectionChanged.emit("srv_fnos", False, "已断开连接")
+    app.processEvents()
+    assert "srv_fnos" not in hook._failedBars
+
+    # 5. Clicking '前往设置' on bar2 switches active server to srv_docker and opens NasSettingPage
+    settings_btns = [b for b in bar2.findChildren(PushButton) if b.text() == "前往设置"]
+    assert len(settings_btns) == 1, [b.text() for b in bar2.findChildren(PushButton)]
+    settings_btns[0].click()
+    app.processEvents()
+    assert opened == [(WindowHook.ROUTE_KEY, "srv_docker")], opened
+
+    # 6. Modal z-order: InfoBar popped while a modal overlay (with windowMask) is visible must stack under it
+    modal = QWidget(mw)
+    modal.windowMask = QWidget(modal)
+    modal.resize(mw.size())
+    modal.show()
+    app.processEvents()
+    pack.cluster.connectionChanged.emit("srv_fnos", False, "无法连接到 192.168.1.10:14371 (连接超时)")
+    app.processEvents()
+    bar_under = hook._failedBars.get("srv_fnos")
+    assert bar_under is not None
+    kids = mw.children()
+    assert kids.index(bar_under) < kids.index(modal), (kids.index(bar_under), kids.index(modal))
+
+    hook.uninstall()
+    print("FAILURE_INFOBAR_REGRESSION_OK")
+    """
+    res = _run_gd3_subprocess(script)
+    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "FAILURE_INFOBAR_REGRESSION_OK" in res.stdout
+
+
+@pytest.mark.asyncio
+async def test_fnos_pack_self_update_engine_and_ui(tmp_path: Path) -> None:
+    """Regression (#599/#609): PackUpdateService SHA-256 verification + fnos_pack_pending staging,
+    WindowHook AVAILABLE/READY native update prompts, and NasSettingPage update card."""
+    import hashlib
+    import zipfile
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    # Build a minimal valid fnos_pack.zip payload
+    zip_path = tmp_path / "fnos_pack_v9.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("manifest.toml", 'id = "fnos_pack"\nname = "fnOS"\nversion = "9.9.9"\n')
+        zf.writestr("pack.py", "# staged pack\n")
+    zip_bytes = zip_path.read_bytes()
+    good_sha = hashlib.sha256(zip_bytes).hexdigest()
+    bad_sha = "0" * 64
+
+    state = {"sha": bad_sha}
+    app = web.Application()
+
+    async def handle_versions(_req: web.Request) -> web.Response:
+        base = f"http://{_req.host}"
+        return web.json_response({
+            "packs": {
+                "fnos_pack": {
+                    "version": "9.9.9",
+                    "gdMinVersion": "4.6.0",
+                    "url": f"{base}/fnos_pack.zip",
+                    "sha256": state["sha"],
+                    "size": len(zip_bytes),
+                    "releaseUrl": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/tag/v9.9.9",
+                }
+            }
+        })
+
+    async def handle_zip(_req: web.Request) -> web.Response:
+        return web.Response(body=zip_bytes, content_type="application/zip")
+
+    app.router.add_get("/versions.json", handle_versions)
+    app.router.add_get("/fnos_pack.zip", handle_zip)
+
+    async with TestServer(app) as server:
+        ver_url = f"http://127.0.0.1:{server.port}/versions.json"
+        app_data = tmp_path / "app_data"
+        features_dir = tmp_path / "features"
+        app_data.mkdir()
+        features_dir.mkdir()
+
+        script = f"""
+        import asyncio, sys
+        from pathlib import Path
+        from PySide6.QtWidgets import QApplication, QWidget
+        from qfluentwidgets import FluentIcon, InfoBar, NavigationInterface, NavigationItemPosition
+        from app.models.pack import PackManifest
+        from app.loader import loadManifest
+
+        app = QApplication.instance() or QApplication(sys.argv)
+        pack = loadManifest(PackManifest.fromDir(Path({str(PACK_DIR)!r})))
+        from fnos_pack.updater import PackUpdateInfo, PackUpdateService, PackUpdateState
+        from fnos_pack.window_hook import WindowHook
+        from fnos_pack.setting_page import NasSettingPage
+
+        svc = PackUpdateService(
+            pack,
+            appDataDir=Path({str(app_data)!r}),
+            featuresDir=Path({str(features_dir)!r}),
+            versionsUrls=({ver_url!r},),
+            latestReleaseApiUrl="",
+        )
+
+        # 1. Tampered SHA-256 must fail and NOT create fnos_pack_pending
+        async def run():
+            await svc._checkAsync()
+            assert svc.info.state == PackUpdateState.AVAILABLE and svc.info.latestVersion == "9.9.9", svc.info
+            await svc._downloadAsync()
+            assert svc.info.state == PackUpdateState.FAILED, svc.info
+            assert not (Path({str(features_dir)!r}) / "fnos_pack_pending").exists()
+        asyncio.run(run())
+        print("SHA256_TAMPER_BLOCKED_OK")
+        """
+        res_bad = await asyncio.to_thread(_run_gd3_subprocess, script)
+        assert res_bad.returncode == 0, f"STDOUT:\n{res_bad.stdout}\nSTDERR:\n{res_bad.stderr}"
+        assert "SHA256_TAMPER_BLOCKED_OK" in res_bad.stdout
+
+        # Now flip server to valid SHA-256 and verify staging + WindowHook + NasSettingPage UI
+        state["sha"] = good_sha
+        script_good = f"""
+        import sys
+        from pathlib import Path
+        from PySide6.QtWidgets import QApplication, QWidget
+        from qfluentwidgets import FluentIcon, InfoBar, NavigationInterface, NavigationItemPosition
+        from app.models.pack import PackManifest
+        from app.loader import loadManifest
+
+        app = QApplication.instance() or QApplication(sys.argv)
+        pack = loadManifest(PackManifest.fromDir(Path({str(PACK_DIR)!r})))
+        from fnos_pack.updater import PackUpdateInfo, PackUpdateService, PackUpdateState
+        from fnos_pack.window_hook import WindowHook
+        from fnos_pack.setting_page import NasSettingPage
+
+        svc = PackUpdateService(
+            pack,
+            appDataDir=Path({str(app_data)!r}),
+            featuresDir=Path({str(features_dir)!r}),
+            versionsUrls=({ver_url!r},),
+            latestReleaseApiUrl="",
+        )
+
+        # 2. Valid SHA-256 downloads and atomically stages to features/fnos_pack_pending
+        import asyncio
+        async def run_good():
+            await svc._checkAsync()
+            assert svc.info.state == PackUpdateState.AVAILABLE, svc.info
+            await svc._downloadAsync()
+            assert svc.info.state == PackUpdateState.READY, svc.info
+        asyncio.run(run_good())
+        pending = Path({str(features_dir)!r}) / "fnos_pack_pending"
+        assert (pending / "manifest.toml").is_file() and (pending / "pack.py").is_file()
+
+        # 3. WindowHook AVAILABLE / READY native InfoBar prompts
+        class MainWindow(QWidget):
+            def __init__(self):
+                super().__init__()
+                self.resize(1000, 700)
+                self.navigationInterface = NavigationInterface(self, showMenuButton=False, showReturnButton=False)
+                self.navigationInterface.addItem(
+                    routeKey="SettingPage",
+                    icon=FluentIcon.SETTING,
+                    text="设置",
+                    position=NavigationItemPosition.BOTTOM,
+                )
+                self.stackedWidget = QWidget(self)
+            def _showPage(self, routeKey, factory):
+                pass
+
+        mw = MainWindow()
+        mw.show()
+        app.processEvents()
+        hook = WindowHook(pack)
+        hook._attachMainWindow(mw)
+
+        pack.updater.changed.emit(PackUpdateInfo(
+            state=PackUpdateState.AVAILABLE,
+            currentVersion="4.7.1.1",
+            latestVersion="9.9.9",
+            releaseUrl="https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/tag/v9.9.9",
+        ))
+        app.processEvents()
+        bars_avail = [b for b in mw.findChildren(InfoBar) if "NAS 功能包更新" in b.title]
+        assert bars_avail, [b.title for b in mw.findChildren(InfoBar)]
+
+        pack.updater.changed.emit(PackUpdateInfo(
+            state=PackUpdateState.READY,
+            currentVersion="4.7.1.1",
+            latestVersion="9.9.9",
+            progress=100.0,
+        ))
+        app.processEvents()
+        hook.uninstall()
+
+        # 4. NasSettingPage renders 版本与更新 group & updateCard
+        page = NasSettingPage(pack)
+        assert getattr(page, "updateCard", None) is not None
+        assert "版本与更新" in page.updateGroup.titleLabel.text(), page.updateGroup.titleLabel.text()
+        print("SELF_UPDATE_ENGINE_AND_UI_OK")
+        """
+        res_good = await asyncio.to_thread(_run_gd3_subprocess, script_good)
+        assert res_good.returncode == 0, f"STDOUT:\n{res_good.stdout}\nSTDERR:\n{res_good.stderr}"
+        assert "SELF_UPDATE_ENGINE_AND_UI_OK" in res_good.stdout

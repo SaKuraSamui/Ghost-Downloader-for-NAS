@@ -81,7 +81,7 @@ export function App() {
 
   useEffect(() => {
     if (!isDocker) return;
-    document.title = activeSpeed > 0 ? `↓ ${formatSpeed(activeSpeed)} · Ghost Downloader` : "Ghost Downloader";
+    document.title = activeSpeed > 0 ? `↓ ${formatSpeed(activeSpeed)} - Ghost Downloader` : "Ghost Downloader";
   }, [isDocker, activeSpeed]);
 
   const toggleDrawer = () => {

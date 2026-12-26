@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "repo": "SaKuraSamui/Ghost-Downloader-for-NAS",
+  "app": {
+    "version": "4.7.1.1",
+    "releaseTag": "v4.7.1.1",
+    "releaseUrl": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/tag/v4.7.1.1",
+    "fnos": {
+      "online": {
+        "filename": "com.xychr.ghostdownloader-4.7.1-online.fpk",
+        "url": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.1.1/com.xychr.ghostdownloader-4.7.1-online.fpk",
+        "size": 56989148,
+        "sha256": "330b70c4c534195d3a2927ac0a177346f5b8c2a7ee0e45ba3b686bd857e39413"
+      },
+      "offline": {
+        "filename": "com.xychr.ghostdownloader-4.7.1-offline.fpk",
+        "url": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.1.1/com.xychr.ghostdownloader-4.7.1-offline.fpk",
+        "size": 77579654,
+        "sha256": "c9f681e1cf45624993d7c87fdc00f30a6a829e6bcb83986516d0db10a58b2af1"
+      }
+    },
+    "docker": {
+      "image": "ghcr.io/sakurasamui/ghost-downloader-nas:latest",
+      "composeUrl": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.1.1/docker-compose.yml",
+      "offline": {
+        "amd64": {
+          "filename": "ghost-downloader-nas-4.7.1.1-linux-amd64.tar.gz",
+          "url": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.1.1/ghost-downloader-nas-4.7.1.1-linux-amd64.tar.gz"
+        },
+        "arm64": {
+          "filename": "ghost-downloader-nas-4.7.1.1-linux-arm64.tar.gz",
+          "url": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.1.1/ghost-downloader-nas-4.7.1.1-linux-arm64.tar.gz"
+        }
+      }
+    }
+  },
+  "packs": {
+    "fnos_pack": {
+      "id": "fnos_pack",
+      "version": "4.7.1.1",
+      "gdMinVersion": "4.6.0",
+      "filename": "fnos_pack.zip",
+      "url": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.1.1/fnos_pack.zip",
+      "size": 82557,
+      "sha256": "c7f0bafc93c1d86ab5be9ff1531912edcc464ec6550722daa2ebf72f903f9d8c"
+    }
+  }
+}

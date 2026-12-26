@@ -19,7 +19,7 @@ const DICT = {
   activeSection: ["未完成", "In Progress"],
   completedSection: ["已完成", "Completed"],
   emptyTasks: ["暂无下载任务", "No download tasks"],
-  emptyTasksHint: ["点击左上角「新建任务」或直接粘贴链接开始下载", "Click 'New Task' or paste URLs to start downloading"],
+  emptyTasksHint: ["点击左上角新建任务，或直接粘贴链接开始下载", "Click 'New Task' or paste URLs to start downloading"],
   emptySearch: ["未找到匹配的任务", "No matching tasks found"],
   statusRunning: ["下载中", "Downloading"],
   statusWaiting: ["等待中", "Waiting"],

@@ -289,7 +289,7 @@ class _NasDisconnectedRow(QWidget):
         icon.setFixedSize(16, 16)
 
         text = statusText.strip() if statusText and statusText.strip() and statusText.strip() != "未连接" else (
-            self.tr("尚未连接到飞牛 NAS，请先完成配对与连接")
+            self.tr("尚未连接到 NAS，请先完成配对与连接")
         )
         label = ElidedLabel(text, self)
         label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -396,7 +396,7 @@ class NasDraftCard(QWidget):
         sizeText = toReadableSize(fileSize) if fileSize > 1 else "--"
         if len(self._files) > 1:
             selectedCount = sum(1 for f in self._files if f.get("isSelected", True))
-            sizeText = self.tr("{0}/{1} 个文件 · {2}").format(selectedCount, len(self._files), sizeText)
+            sizeText = self.tr("{0}/{1} 个文件，{2}").format(selectedCount, len(self._files), sizeText)
         self.sizeLabel = BodyLabel(sizeText, self)
         layout.addWidget(self.sizeLabel)
 
@@ -1395,8 +1395,8 @@ class NasDraftController(QObject):
             return
         if not self._client.isConnected:
             InfoBar.warning(
-                self.tr("未连接到飞牛 NAS"),
-                self.tr("请先前往「NAS 设置」完成连接"),
+                self.tr("未连接到 NAS"),
+                self.tr("请先前往 NAS 设置完成连接"),
                 duration=3000,
                 position=InfoBarPosition.BOTTOM_RIGHT,
                 parent=self._dialog._dialogParent(),

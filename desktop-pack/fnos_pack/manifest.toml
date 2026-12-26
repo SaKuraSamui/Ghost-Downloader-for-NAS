@@ -4,5 +4,5 @@ name = "飞牛 NAS 互联"
 entry = "pack.py"
 class = "FnosPack"
 dependencies = []
-version = "0.1.0"
+version = "4.7.1.1"
 gdMinVersion = "4.6.0"

@@ -1605,12 +1605,12 @@ class NasClient(QObject):
         if not ep.isValid:
             self._shouldReconnect = False
             await self._stopWsLoop(clearTasks=False)
-            self._setConnectionState(False, "未配置 NAS 连接", connecting=False, reconnecting=False)
+            self._setConnectionState(False, "未配置服务器地址", connecting=False, reconnecting=False)
             return
         if not targetToken:
             self._shouldReconnect = False
             await self._stopWsLoop(clearTasks=False)
-            self._setConnectionState(False, "未配置配对 Token", connecting=False, reconnecting=False)
+            self._setConnectionState(False, "未填写配对令牌", connecting=False, reconnecting=False)
             return
 
         await self._stopWsLoop(clearTasks=False)
@@ -1701,7 +1701,7 @@ class NasClient(QObject):
             if not ep.isValid or not token:
                 if gen == self._connGen:
                     self._shouldReconnect = False
-                    self._setConnectionState(False, "未配置 NAS 连接", connecting=False, reconnecting=False)
+                    self._setConnectionState(False, "未配置服务器地址", connecting=False, reconnecting=False)
                 return
 
             if attempt > 0 and gen == self._connGen:
@@ -1754,7 +1754,7 @@ class NasClient(QObject):
                     self._shouldReconnect = False
                     self._setConnectionState(
                         False,
-                        "Token 无效或已失效，请重新配对或更新 Token",
+                        "配对令牌无效，请重新配对或更新令牌",
                         connecting=False,
                         reconnecting=False,
                     )
@@ -1966,7 +1966,7 @@ class NasClient(QObject):
         """Send a Bridge RPC request over the active WebSocket and await its response."""
         ws = self._ws
         if ws is None or not self._isConnected:
-            raise ConnectionError("未连接到飞牛 NAS")
+            raise ConnectionError("未连接到 NAS")
 
         reqId = uuid4().hex[:12]
         loop = asyncio.get_running_loop()
@@ -2244,7 +2244,7 @@ class NasClient(QObject):
     ) -> dict[str, Any]:
         """Sync safe non-path PC general & pack settings to this connected NAS."""
         if not self._isConnected:
-            raise ConnectionError("未连接到飞牛 NAS")
+            raise ConnectionError("未连接到 NAS")
         if localCfg is None:
             from app.config.cfg import cfg as globalCfg
             localCfg = globalCfg

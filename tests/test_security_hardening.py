@@ -83,12 +83,6 @@ async def test_path_whitelist_enforced_for_aria2_browser_and_bridge(tmp_path: Pa
             await bridge.call("setSetting", "downloadFolder", str(forbidden))
         assert exc2.value.status == 400
 
-        # Android update RPCs are blocked
-        for blocked_name in ("checkUpdate", "downloadUpdate", "applyUpdate"):
-            with pytest.raises(BridgeError) as exc:
-                await bridge.call(blocked_name)
-            assert exc.value.status == 404
-
         # Aria2 CORS stripped when LAN-exposed without token
         prev_loopback, prev_token = cfg.isLoopbackOnly.value, cfg.aria2RpcToken.value
         try:

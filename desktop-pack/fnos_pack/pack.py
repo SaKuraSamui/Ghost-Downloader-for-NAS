@@ -13,6 +13,7 @@ from app.models.pack import FeaturePack, PackServices
 from .client import NasClient, NasCluster
 from .config import FnosConfig
 from .task import NasTask
+from .updater import PackUpdateService
 
 if TYPE_CHECKING:
     from app.models.task import Task
@@ -29,6 +30,7 @@ class FnosPack(FeaturePack):
         super().__init__(services)
         runner = services.coroutineRunner if services is not None else None
         self.cluster: NasCluster = NasCluster(self.config, runner=runner)
+        self.updater: PackUpdateService = PackUpdateService(self)
         self._windowHook: Any = None
         self._syncTimer: QTimer | None = None
         self._watchedItems: list[ConfigItem] = []
@@ -171,6 +173,7 @@ class FnosPack(FeaturePack):
         await self.cluster.connectAllAuto()
 
     async def deactivate(self) -> None:
+        self.updater.cancel()
         runner = self._services.coroutineRunner if self._services is not None else None
         if runner is not None:
             runner.post(self._uninstallWindowHook)

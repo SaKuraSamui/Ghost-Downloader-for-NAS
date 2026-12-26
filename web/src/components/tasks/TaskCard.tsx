@@ -66,7 +66,7 @@ export function TaskCard({
   const statusPrimary = task.checksumProgress != null
     ? `校验中 ${task.checksumProgress}%`
     : isFailed ? (formatTaskError(task.error) || translate(language, "statusFailed"))
-    : isCompleted ? (task.isFileMissing ? translate(language, "statusMissing") : task.completedAt ? `${translate(language, "statusCompleted")} · ${formatTimestamp(task.completedAt)}` : translate(language, "statusCompleted"))
+    : isCompleted ? (task.isFileMissing ? translate(language, "statusMissing") : task.completedAt ? `${translate(language, "statusCompleted")}，${formatTimestamp(task.completedAt)}` : translate(language, "statusCompleted"))
     : isRunning ? translate(language, "statusRunning")
     : task.statusText || translate(language, isWaiting ? "statusWaiting" : "statusPaused");
 
@@ -74,8 +74,8 @@ export function TaskCard({
   const upSpeed = task.uploadSpeed ?? task.secondarySpeed ?? 0;
   const canFinish = Boolean(task.canFinish ?? task.canStop);
   const desktopStatus = isRunning
-    ? [task.speed > 0 && formatSpeed(task.speed), eta && `${translate(language, "remaining")} ${eta}`, formatSizeProgress(task.received, task.fileSize), upSpeed > 0 && `↑ ${formatSpeed(upSpeed)}`].filter(Boolean).join(" · ")
-    : `${statusPrimary} · ${formatSizeProgress(task.received || task.fileSize, task.fileSize)}${upSpeed > 0 ? ` · ↑ ${formatSpeed(upSpeed)}` : ""}`;
+    ? [task.speed > 0 && formatSpeed(task.speed), eta && `${translate(language, "remaining")} ${eta}`, formatSizeProgress(task.received, task.fileSize), upSpeed > 0 && `↑ ${formatSpeed(upSpeed)}`].filter(Boolean).join("，")
+    : `${statusPrimary}，${formatSizeProgress(task.received || task.fileSize, task.fileSize)}${upSpeed > 0 ? `，↑ ${formatSpeed(upSpeed)}` : ""}`;
 
   const showProgress = task.checksumProgress != null || (!isCompleted && !isFailed && task.progressMode !== "hidden");
   const isIndeterminate = task.checksumProgress == null && (task.progressMode === "indeterminate" || (isWaiting && task.progress <= 0));
@@ -178,7 +178,7 @@ export function TaskCard({
         </div>
         {showProgress && <WavyProgress progress={task.checksumProgress ?? task.progress} status={task.checksumProgress != null ? "RUNNING" : task.status} indeterminate={isIndeterminate} />}
         <div className="flex items-center justify-between gap-2 text-xs text-[var(--md-sys-color-on-surface-variant)] tabular-nums">
-          <span className="truncate">{formatSizeProgress(task.received, task.fileSize)}{eta ? ` · ${translate(language, "remaining")} ${eta}` : ""}{upSpeed > 0 ? ` · ↑ ${formatSpeed(upSpeed)}` : ""}</span>
+          <span className="truncate">{formatSizeProgress(task.received, task.fileSize)}{eta ? `，${translate(language, "remaining")} ${eta}` : ""}{upSpeed > 0 ? `，↑ ${formatSpeed(upSpeed)}` : ""}</span>
           <div className="flex items-center gap-1.5 shrink-0">{badges}</div>
         </div>
         {packExtraNode}

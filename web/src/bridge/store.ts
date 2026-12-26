@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { bridge } from "./client";
 import type {
   Aria2RpcState, CategoryState, ConnectionStatus, DraftProjection, LanguageCode, NameConflict,
-  NoticeEvent, PackDiscoveryEntry, PeerLinkState, PeerPairRequest, PlatformKind, SettingRange, Settings, SortField, TaskUiState, ThemeMode, UiMode,
+  NoticeEvent, PackDiscoveryEntry, PeerLinkState, PeerPairRequest, PlatformKind, SettingRange, Settings, SortField, TaskUiState, ThemeMode, UiMode, UpdateStatus,
 } from "../types/bridge";
 import { formatSize, formatTaskError } from "../utils/format";
 
@@ -36,6 +36,7 @@ export interface AppStore {
   aria2Rpc: Aria2RpcState | null;
   peerLink: PeerLinkState | null;
   peerPairRequest: PeerPairRequest | null;
+  update: UpdateStatus | null;
   activeTab: "tasks" | "settings";
   selectedTaskId: string | null;
   draftModalOpen: boolean;
@@ -97,6 +98,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     aria2Rpc: null,
     peerLink: null,
     peerPairRequest: null,
+    update: null,
     activeTab: "tasks",
     selectedTaskId: null,
     draftModalOpen: false,
@@ -174,6 +176,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         bridge.observe<Aria2RpcState | null>("aria2Rpc", (aria2Rpc) => set({ aria2Rpc: aria2Rpc || null })),
         bridge.observe<PeerLinkState | null>("peerLink", (peerLink) => set({ peerLink: peerLink || null })),
         bridge.observe<PeerPairRequest | null>("peerPairRequest", (peerPairRequest) => set({ peerPairRequest: peerPairRequest || null })),
+        bridge.observe<UpdateStatus | null>("update", (update) => set({ update: update || null })),
         bridge.observeEvent<NoticeEvent>("notice", (n) => {
           if (!n) return;
           if (n.kind === "draftTaken") {

@@ -19,6 +19,9 @@ fi
 if [ -d "${RUNTIME}/lib" ]; then
   find "${RUNTIME}/lib" -name '*.so*' -type f -exec chmod +x {} + 2>/dev/null || true
 fi
+if [ -f "${TRIM_APPDEST}/updater" ]; then
+  chmod +x "${TRIM_APPDEST}/updater" 2>/dev/null || true
+fi
 
 if [ -f "$PYTHON" ]; then
   export LD_LIBRARY_PATH="${RUNTIME}/lib:${LD_LIBRARY_PATH:-}"

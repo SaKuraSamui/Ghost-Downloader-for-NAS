@@ -3,10 +3,11 @@ import { bridge, resolveApiUrl } from "../../bridge/client";
 import { useAppStore } from "../../bridge/store";
 import { translate } from "../../i18n";
 import { BUILTIN_PACKS, formatPackDisplayName, getPackUi, SchemaPackSettings } from "../../packs/registry";
-import type { LanguageCode, SettingRange, Settings, ThemeMode } from "../../types/bridge";
+import type { LanguageCode, ReleaseNotes, SettingRange, Settings, ThemeMode } from "../../types/bridge";
 import { copyToClipboard } from "../../utils/clipboard";
 import { formatTaskError } from "../../utils/format";
 import { Button, IconButton } from "../md3/Button";
+import { Dialog } from "../md3/Dialog";
 import { Icon } from "../md3/Icon";
 import {
   NumberSettingRow, RadioSettingRow, SelectSettingRow, SettingRowBase,
@@ -158,7 +159,7 @@ export function CategorySettingsSection({ activeAnchor }: SectionProps) {
           <SettingRowBase
             key={cat.categoryId}
             title={cat.name}
-            subtitle={`${cat.folder || "默认路径"}${cat.extensions?.length ? ` · ${cat.extensions.join(", ")}` : ""}`}
+            subtitle={`${cat.folder || "默认路径"}${cat.extensions?.length ? `，${cat.extensions.join(", ")}` : ""}`}
             leading={<Icon name="folder" size={20} />}
             trailing={<IconButton size="sm" label="删除分类" onClick={() => bridge.invoke("removeCategory", cat.categoryId).catch((e) => showSnackbar(String(e)))}><Icon name="delete" size={18} /></IconButton>}
           />
@@ -239,7 +240,7 @@ export function IdentitySettingsSection({ activeAnchor }: SectionProps) {
           <SettingRowBase
             key={`${p.name || "preset"}-${idx}`}
             title={p.name || `预设 #${idx + 1}`}
-            subtitle={[p.clientProfile || "raw", p.hosts?.length ? p.hosts.join(", ") : "", p.userAgent || ""].filter(Boolean).join(" · ")}
+            subtitle={[p.clientProfile || "raw", p.hosts?.length ? p.hosts.join(", ") : "", p.userAgent || ""].filter(Boolean).join(" / ")}
             activeAnchor={activeAnchor}
             trailing={
               idx === 0
@@ -300,7 +301,7 @@ export function RuntimesSettingsSection({ activeAnchor }: SectionProps) {
           : rt.error?.message
             ? `错误：${formatTaskError(rt.error)}`
             : rt.isInstalled
-              ? `已安装 ${rt.version || ""}${rt.hasUpdate && rt.latestVersion ? ` (可更新至 ${rt.latestVersion})` : ""}${rt.detail ? ` · ${rt.detail}` : ""}`
+              ? `已安装 ${rt.version || ""}${rt.hasUpdate && rt.latestVersion ? ` (可更新至 ${rt.latestVersion})` : ""}${rt.detail ? `，${rt.detail}` : ""}`
               : rt.detail || rt.description || "未安装";
         const trailing = rt.isInstalling || rt.isBusy
           ? <span className="text-xs text-[var(--md-sys-color-on-surface-variant)]">{translate(language, "runtimeInstalling")}</span>
@@ -331,7 +332,7 @@ export function ServiceSettingsSection({ activeAnchor }: SectionProps) {
 
   const aria2Status = aria2State?.status?.toLowerCase();
   const aria2Sub = aria2Status === "listening" || aria2Status === "on" || aria2Status === "running"
-    ? `${translate(language, "serviceListening")} · 端口 ${aria2State?.port || settings.aria2RpcPort || 16800}`
+    ? `${translate(language, "serviceListening")}，端口 ${aria2State?.port || settings.aria2RpcPort || 16800}`
     : aria2Status === "failed"
       ? `${translate(language, "serviceFailed")}${aria2State?.error?.message ? `：${formatTaskError(aria2State.error)}` : ""}`
       : translate(language, "serviceIdle");
@@ -349,7 +350,7 @@ export function ServiceSettingsSection({ activeAnchor }: SectionProps) {
       >
         <SwitchSettingRow
           title="启用 PC 互联服务"
-          subtitle={peerEnabled ? `监听端口 ${peerPort} · ${connectedPeers.length > 0 ? `已连接 ${connectedPeers.length} 台设备` : "等待桌面端连接"}` : "已关闭"}
+          subtitle={peerEnabled ? `监听端口 ${peerPort}，${connectedPeers.length > 0 ? `已连接 ${connectedPeers.length} 台设备` : "等待桌面端连接"}` : "已关闭"}
           checked={peerEnabled}
           onCheckedChange={(v) => updateSetting("isPeerLinkEnabled", v)}
           activeAnchor={activeAnchor}
@@ -364,7 +365,7 @@ export function ServiceSettingsSection({ activeAnchor }: SectionProps) {
         />
         <SettingRowBase
           title="互联配对 Token"
-          subtitle={peerToken ? (showPeerToken ? peerToken : "••••••••••••••••••••••••") : "启用服务后将自动生成安全配对令牌"}
+          subtitle={peerToken ? (showPeerToken ? peerToken : "************************") : "开启后自动生成配对令牌"}
           activeAnchor={activeAnchor}
           trailing={
             <div className="flex items-center gap-1.5">
@@ -379,7 +380,7 @@ export function ServiceSettingsSection({ activeAnchor }: SectionProps) {
           }
         />
         {connectedPeers.length === 0 ? (
-          <SettingRowBase title="已连接的 PC 客户端" subtitle="暂无已连接的 PC 设备，请在桌面端「NAS 设置」中扫描并配对" />
+          <SettingRowBase title="已连接的 PC 客户端" subtitle="暂无已连接设备，可在桌面端 NAS 设置中扫描配对" />
         ) : connectedPeers.map((peer) => (
           <SettingRowBase
             key={peer.id}
@@ -460,20 +461,180 @@ export function AppearanceSettingsSection() {
   );
 }
 
+const DEFAULT_DOCKER_UPGRADE_CMD = "docker compose pull && docker compose up -d";
+const DEFAULT_RELEASE_URL = "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/latest";
+
 export function AboutSettingsSection() {
   const platform = useAppStore((s) => s.platform);
   const connection = useAppStore((s) => s.connection);
+  const update = useAppStore((s) => s.update);
+  const showSnackbar = useAppStore((s) => s.showSnackbar);
   const [health, setHealth] = useState<{ version?: string; engineReady?: boolean } | null>(null);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesLoading, setNotesLoading] = useState(false);
+  const [notes, setNotes] = useState<ReleaseNotes | null>(null);
+  const [applying, setApplying] = useState(false);
+
   useEffect(() => {
     fetch(resolveApiUrl("api/health")).then((r) => r.json()).then((res) => setHealth(res?.data ?? res)).catch(() => {});
   }, []);
 
   const isDocker = platform === "docker";
+  const state = (update?.state || "idle").toLowerCase();
+  const currentVer = update?.currentVersion || health?.version || "4.7.1";
+  const latestVer = update?.latestVersion || update?.version || "";
+  const progress = Math.max(0, Math.min(100, Math.round(update?.progress ?? 0)));
+  const errText = formatTaskError(update?.error);
+  const releaseUrl = update?.releaseUrl || (latestVer ? `https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/tag/v${latestVer.replace(/^v/i, "")}` : DEFAULT_RELEASE_URL);
+  const upgradeCmd = update?.upgradeCommand || DEFAULT_DOCKER_UPGRADE_CMD;
+  const offlineUrl = update?.offlineUrl || releaseUrl;
+  const canSelfUpdate = Boolean(update?.canSelfUpdate);
+
+  const updateSubtitle =
+    state === "checking" ? "正在检查更新..."
+    : state === "available" ? `发现新版本 v${latestVer.replace(/^v/i, "")}`
+    : state === "downloading" ? `正在下载 v${latestVer.replace(/^v/i, "")} (${progress}%)`
+    : state === "ready" ? `新版本 v${latestVer.replace(/^v/i, "")} 已就绪，重启后生效`
+    : state === "up_to_date" || state === "uptodate" ? `当前已是最新版本 (v${currentVer.replace(/^v/i, "")})`
+    : state === "failed" ? `更新失败${errText ? `，${errText}` : ""}`
+    : `当前版本 v${currentVer.replace(/^v/i, "")}`;
+
+  const handleCheck = () => {
+    bridge.invoke("checkUpdate").catch((e) => showSnackbar(e instanceof Error ? e.message : String(e)));
+  };
+
+  const handleDownload = () => {
+    bridge.invoke("downloadUpdate", "app").catch((e) => showSnackbar(e instanceof Error ? e.message : String(e)));
+  };
+
+  const handleApply = async () => {
+    if (applying) return;
+    setApplying(true);
+    try {
+      await bridge.invoke("applyUpdate");
+      showSnackbar("正在重启并应用更新，请稍后刷新页面");
+    } catch (e) {
+      showSnackbar(e instanceof Error ? e.message : String(e));
+      setApplying(false);
+    }
+  };
+
+  const handleOpenNotes = async () => {
+    const targetVer = latestVer || currentVer;
+    setNotesOpen(true);
+    setNotesLoading(true);
+    try {
+      const res = await bridge.query<ReleaseNotes>("releaseNotes", targetVer);
+      setNotes(res || { version: targetVer, body: "", releaseUrl });
+    } catch {
+      setNotes({ version: targetVer, body: "", releaseUrl });
+    } finally {
+      setNotesLoading(false);
+    }
+  };
+
   return (
-    <SettingSection title={isDocker ? "关于 Ghost Downloader (Docker NAS)" : "关于 Ghost Downloader for fnOS"}>
-      <SettingRowBase title={isDocker ? "Ghost Downloader (Docker NAS 版)" : "Ghost Downloader (fnOS 原生版)"} subtitle="基于 Ghost-Downloader-3 核心引擎 · Material Design 3 WebUI" leading={<Icon name="download" size={22} />} />
-      <SettingRowBase title="引擎版本" subtitle={health?.version || "4.x"} />
-      <SettingRowBase title="连接状态" subtitle={connection === "connected" ? (isDocker ? "已连接至容器内下载引擎" : "已通过统一网关连接至后台引擎") : connection} />
-    </SettingSection>
+    <>
+      <SettingSection title={isDocker ? "关于 Ghost Downloader (Docker NAS)" : "关于 Ghost Downloader for fnOS"}>
+        <SettingRowBase title={isDocker ? "Ghost Downloader (Docker NAS 版)" : "Ghost Downloader (fnOS 原生版)"} subtitle="基于 Ghost-Downloader-3 核心引擎，Material Design 3 WebUI" leading={<Icon name="download" size={22} />} />
+        <SettingRowBase title="引擎版本" subtitle={`v${currentVer.replace(/^v/i, "")}`} />
+        <SettingRowBase title="连接状态" subtitle={connection === "connected" ? (isDocker ? "已连接至容器内下载引擎" : "已通过统一网关连接至后台引擎") : connection} />
+      </SettingSection>
+
+      <SettingSection title="软件更新">
+        <SettingRowBase
+          title="版本检查"
+          subtitle={updateSubtitle}
+          trailing={
+            <div className="flex items-center gap-1.5">
+              {(state === "available" || state === "ready") && (
+                <Button size="sm" variant="text" onClick={() => void handleOpenNotes()}>查看更新日志</Button>
+              )}
+              {state === "checking" || state === "downloading" ? (
+                <Button size="sm" variant="tonal" disabled>{state === "checking" ? "检查中..." : `${progress}%`}</Button>
+              ) : state === "ready" ? (
+                <Button size="sm" variant="filled" disabled={applying} onClick={() => void handleApply()}>
+                  {applying ? "正在重启..." : "重启并应用更新"}
+                </Button>
+              ) : state === "available" && canSelfUpdate ? (
+                <Button size="sm" variant="filled" onClick={handleDownload}>下载更新</Button>
+              ) : state === "available" ? (
+                <a href={releaseUrl} target="_blank" rel="noreferrer">
+                  <Button size="sm" variant="tonal" icon={<Icon name="open_in_new" size={15} />}>前往 Release</Button>
+                </a>
+              ) : (
+                <Button size="sm" variant="tonal" icon={<Icon name="refresh" size={16} />} onClick={handleCheck}>检查更新</Button>
+              )}
+            </div>
+          }
+        />
+
+        {state === "downloading" && (
+          <div className="px-4 py-3 bg-[var(--md-sys-color-surface-container-low)]">
+            <div className="h-2 w-full rounded-full bg-[var(--md-sys-color-surface-container-highest)] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[var(--md-sys-color-primary)] transition-[width] duration-200"
+                style={{ width: `${progress}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {state === "available" && !canSelfUpdate && (
+          isDocker ? (
+            <SettingRowBase
+              title="Docker 升级指引"
+              subtitle={upgradeCmd}
+              trailing={
+                <div className="flex items-center gap-1.5">
+                  <Button size="sm" variant="tonal" onClick={async () => (await copyToClipboard(upgradeCmd)) && showSnackbar("升级命令已复制")}>复制命令</Button>
+                  <a href={offlineUrl} target="_blank" rel="noreferrer">
+                    <Button size="sm" variant="outlined">离线包</Button>
+                  </a>
+                </div>
+              }
+            />
+          ) : (
+            <SettingRowBase
+              title="手动更新"
+              subtitle="当前安装目录不可直接覆盖更新，请前往 GitHub Release 下载最新安装包"
+              trailing={
+                <a href={offlineUrl} target="_blank" rel="noreferrer">
+                  <Button size="sm" variant="outlined" icon={<Icon name="open_in_new" size={15} />}>下载安装包</Button>
+                </a>
+              }
+            />
+          )
+        )}
+      </SettingSection>
+
+      <Dialog
+        open={notesOpen}
+        onOpenChange={setNotesOpen}
+        title={`更新日志 v${(notes?.version || latestVer || currentVer).replace(/^v/i, "")}`}
+        maxWidthClass="max-w-[600px]"
+        mobileBottomSheet
+        footer={
+          <>
+            <a href={notes?.releaseUrl || releaseUrl} target="_blank" rel="noreferrer">
+              <Button variant="text" icon={<Icon name="open_in_new" size={16} />}>在 GitHub 查看</Button>
+            </a>
+            <Button variant="tonal" onClick={() => setNotesOpen(false)}>关闭</Button>
+          </>
+        }
+      >
+        {notesLoading ? (
+          <div className="py-8 text-center text-sm text-[var(--md-sys-color-on-surface-variant)]">正在加载更新日志...</div>
+        ) : notes?.body ? (
+          <div className="max-h-[55vh] overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-[var(--md-sys-color-on-surface-variant)] rounded-[14px] bg-[var(--md-sys-color-surface-container-low)] p-4">
+            {notes.body}
+          </div>
+        ) : (
+          <div className="py-6 text-center text-sm text-[var(--md-sys-color-on-surface-variant)]">
+            暂无在线更新说明，可点击下方按钮前往 GitHub Release 查看完整变更。
+          </div>
+        )}
+      </Dialog>
+    </>
   );
 }

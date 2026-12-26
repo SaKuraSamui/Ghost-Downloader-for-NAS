@@ -21,7 +21,7 @@ const NAV_CONFIG: Array<{ id: SectionId; labelKey: I18nKey; subtitle: string; gr
   { id: "service", labelKey: "settingsService", subtitle: "PC 桌面端互联与 Aria2 RPC 服务", group: "features", icon: "extension", keywords: ["PC 互联", "Peer Link", "fnOS 功能包", "互联监听端口", "互联配对 Token", "Aria2 RPC", "监听状态", "RPC 监听端口", "配对 Token"] },
   { id: "packs", labelKey: "settingsPacks", subtitle: "BitTorrent、ED2K、M3U8、Bilibili、HTTP/FTP/ZIP", group: "packs", icon: "widgets", keywords: ["BitTorrent", "DHT", "ED2K", "M3U8", "Bilibili", "GitHub", "HuggingFace", "arXiv", "HTTP", "FTP", "ZIP"] },
   { id: "appearance", labelKey: "settingsAppearance", subtitle: "跟随飞牛深浅色主题与界面语言", group: "app", icon: "palette", keywords: ["主题模式", "深色", "浅色", "界面语言", "English", "中文"] },
-  { id: "about", labelKey: "settingsAbout", subtitle: "引擎版本与连接状态", group: "app", icon: "info", keywords: ["关于", "版本", "引擎版本"] },
+  { id: "about", labelKey: "settingsAbout", subtitle: "引擎版本、软件更新与连接状态", group: "app", icon: "info", keywords: ["关于", "版本", "引擎版本", "软件更新", "检查更新"] },
 ];
 
 const MOBILE_GROUPS: Array<[NavGroup, string]> = [["download", "下载"], ["features", "功能"], ["packs", "功能包"], ["app", "应用"]];

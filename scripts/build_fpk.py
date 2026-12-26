@@ -36,6 +36,7 @@ DEFAULT_STAGE_DIR = REPO_ROOT / "build" / "fpk_stage"
 DEFAULT_OFFLINE_RUNTIMES_DIR = REPO_ROOT / "build" / "offline_runtimes"
 WHEEL_CACHE_DIR = REPO_ROOT / "build" / "wheels_linux_py313"
 REQUIREMENTS_NAS_FILE = REPO_ROOT / "requirements-nas.txt"
+PREBUILT_UPDATER_BIN = REPO_ROOT / "tools" / "updater" / "bin" / "updater"
 OFFLINE_RUNTIME_SPECS: dict[str, tuple[str, ...]] = {
     "FFmpeg": ("ffmpeg", "ffprobe"),
     "kelpie": ("kelpie",),
@@ -586,6 +587,16 @@ def main() -> None:
         log("跳过内置 Python 3.13 运行时 (--skip-runtime)")
     else:
         stage_runtime(stage_app_dir, tools_dir, args.runtime_source)
+
+    # 7.5 若存在预编译 Linux x86_64 updater，则打入 app/updater（安装后即 target/updater）并赋 0755
+    if PREBUILT_UPDATER_BIN.is_file():
+        target_updater = stage_app_dir / "updater"
+        shutil.copy2(PREBUILT_UPDATER_BIN, target_updater)
+        try:
+            os.chmod(target_updater, 0o755)
+        except OSError:
+            pass
+        log(f"打包预编译 updater: {PREBUILT_UPDATER_BIN} -> {target_updater}")
 
     output_dir = Path(args.output_dir).expanduser().resolve()
     offline_dir = Path(args.offline_runtimes_dir).expanduser().resolve()

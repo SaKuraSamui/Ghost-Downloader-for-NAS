@@ -208,7 +208,7 @@ class NasTaskCard(TaskCard):
         addr = getattr(endpoint, "baseUrl", "") if endpoint is not None else getattr(self._task, "nasHost", "")
         remotePath = getattr(self._task, "remotePath", "") or str(getattr(self._task, "outputFolder", "") or "")
 
-        header = f"NAS · {serverName}" + (f" ({addr})" if addr and addr != serverName else "")
+        header = f"NAS ({serverName})" + (f" {addr}" if addr and addr != serverName else "")
         if remotePath:
             tip = self.tr("{0}\n保存路径: {1}").format(header, remotePath)
         else:
@@ -347,7 +347,7 @@ class NasTaskCard(TaskCard):
         )
         dialog = MessageBox(
             self.tr("删除 NAS 任务"),
-            self.tr("确定要删除 {0} 上的任务「{1}」吗？").format(serverLabel, self._task.name),
+            self.tr('确定要删除 {0} 上的任务 "{1}" 吗？').format(serverLabel, self._task.name),
             self.window(),
         )
         deleteFiles = CheckBox(self.tr("同时删除 NAS 上已下载的文件"))

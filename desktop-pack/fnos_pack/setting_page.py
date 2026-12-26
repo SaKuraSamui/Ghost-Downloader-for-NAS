@@ -3,8 +3,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QRectF, QSignalBlocker, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QCoreApplication, QRectF, QSignalBlocker, QSize, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QListWidgetItem,
@@ -367,7 +367,7 @@ class NasFolderDialog(MessageBoxBase):
         self.upButton.setEnabled(bool(self._parentPath))
 
         freeBytes = data.get("freeBytes")
-        suffix = f"  ·  剩余 {toReadableSize(freeBytes)}" if isinstance(freeBytes, (int, float)) and freeBytes > 0 else ""
+        suffix = f"（剩余 {toReadableSize(freeBytes)}）" if isinstance(freeBytes, (int, float)) and freeBytes > 0 else ""
         self.pathLabel.setText(f"{self._currentPath}{suffix}")
         self._syncRootSelection(self._currentPath)
 
@@ -434,7 +434,7 @@ class _RemoteRuntimeCard(SettingCard):
         name = str(runtime.get("name") or runtime.get("id") or "")
         title = str(runtime.get("title") or "").strip()
         if title and title.lower() != name.lower():
-            return f"{name} · {title}"
+            return f"{name} ({title})"
         return name or title
 
     def _onInstallButtonClicked(self) -> None:
@@ -500,11 +500,11 @@ class _RemoteRuntimeCard(SettingCard):
             if latest:
                 verPart = f"{verPart}（{self.tr('最新: {0}').format(latest)}）"
             if not isAppManaged:
-                verPart = f"{verPart} · {self.tr('系统自带')}"
+                verPart = f"{verPart}（{self.tr('系统自带')}）"
             self.setContent(verPart)
         else:
             self.setContent(
-                self.tr("未安装（待安装）") + (f" · {desc}" if desc else "")
+                self.tr("未安装") + (f"，{desc}" if desc else "")
             )
 
         if canInstall and not isInstalled:
@@ -557,12 +557,14 @@ class NasSettingPage(QWidget):
         self._initSyncGroup()
         self._initRuntimesGroup()
         self._initRemoteGeneralGroup()
+        self._initUpdateGroup()
         self._initLayout()
         self._bind()
 
         self._refreshServerSelector()
         self._syncFromConfig()
         self._refreshConnectionBanner(self._client.isConnected, self._client.statusText)
+        self._refreshPackUpdateCard()
         self.groupNav.refresh()
 
     @property
@@ -603,15 +605,15 @@ class NasSettingPage(QWidget):
 
     def _initConnectionGroup(self) -> None:
         self.connectionGroup = CollapsibleSettingCardGroup(
-            self.tr("连接与配对"), "fnos_connection", self.container
+            self.tr("连接设置"), "fnos_connection", self.container
         )
         self.connectionGroup._setCollapsed(False, animate=False)
 
         # Multi-server selector card at the top of Connection group
         self.serverSelectCard = SettingCard(
             FluentIcon.CLOUD,
-            self.tr("当前管理服务器"),
-            self.tr("支持同时连接并管理多台飞牛 fnOS / Docker NAS"),
+            self.tr("当前服务器"),
+            self.tr("切换当前管理的服务器"),
             self.connectionGroup,
         )
         self._serverActionsWidget = QWidget(self.serverSelectCard)
@@ -639,7 +641,7 @@ class NasSettingPage(QWidget):
             self.tr("立即连接"),
             FluentIcon.CLOUD,
             self.tr("未连接到 NAS"),
-            self.tr("配置 NAS 地址并完成配对后即可同步与远程下载"),
+            self.tr("连接后可同步任务和远程下载"),
             self.connectionGroup,
         )
         self.connectButton = self.statusCard.button
@@ -649,8 +651,8 @@ class NasSettingPage(QWidget):
         # Multi-network discovery card (LAN / Tailscale / EasyTier)
         self.scanCard = SettingCard(
             FluentIcon.SEARCH,
-            self.tr("发现网络中的 NAS"),
-            self.tr("自动扫描局域网、Tailscale 与 EasyTier 中开启 PC 互联的飞牛 fnOS / Docker NAS"),
+            self.tr("扫描设备"),
+            self.tr("扫描局域网和组网内的 NAS 设备"),
             self.connectionGroup,
         )
         self._scanActionsWidget = QWidget(self.scanCard)
@@ -664,7 +666,7 @@ class NasSettingPage(QWidget):
         self.scanSpinner.setCustomBackgroundColor(QColor(0, 0, 0, 28), QColor(255, 255, 255, 36))
         self.scanSpinner.hide()
 
-        self.scanButton = PushButton(self.tr("扫描网络"), self._scanActionsWidget)
+        self.scanButton = PushButton(self.tr("扫描"), self._scanActionsWidget)
         self.scanCard.button = self.scanButton
 
         scanActionsLayout.addWidget(self.scanSpinner, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -675,7 +677,7 @@ class NasSettingPage(QWidget):
         self.nameCard = SettingCard(
             FluentIcon.EDIT,
             self.tr("服务器名称"),
-            self.tr("用于在多服务器切换与下载任务列表中标识此 NAS"),
+            self.tr("用于区分不同的 NAS 设备"),
             self.connectionGroup,
         )
         self.nameEdit = LineEdit(self.nameCard)
@@ -687,8 +689,8 @@ class NasSettingPage(QWidget):
         # Full URL / Host (supports http/https, port, subpath, IPv6, or bare IP)
         self.hostCard = SettingCard(
             FluentIcon.GLOBE,
-            self.tr("服务器地址 (URL)"),
-            self.tr("支持完整 URL（https://nas.example.com/gd、http://100.64.0.2:8080）或局域网 IP"),
+            self.tr("服务器地址"),
+            self.tr("填写 NAS 地址或 IP，支持 https 反代"),
             self.connectionGroup,
         )
         self.hostEdit = LineEdit(self.hostCard)
@@ -700,21 +702,21 @@ class NasSettingPage(QWidget):
         # Token
         self.tokenCard = SettingCard(
             FluentIcon.FINGERPRINT,
-            self.tr("配对 Token"),
-            self.tr("可在 NAS WebUI 设置页复制，或点击上方「一键配对」自动获取"),
+            self.tr("配对令牌"),
+            self.tr("在网页端设置中复制，或点击上方一键配对获取"),
             self.connectionGroup,
         )
         self.tokenEdit = PasswordLineEdit(self.tokenCard)
         self.tokenEdit.setMinimumWidth(240)
         self.tokenEdit.setClearButtonEnabled(True)
-        self.tokenEdit.setPlaceholderText(self.tr("输入或自动配对获取 Token"))
+        self.tokenEdit.setPlaceholderText(self.tr("输入或一键配对获取"))
         addCardWidget(self.tokenCard, self.tokenEdit)
 
         # Allow self-signed HTTPS certificate
         self.insecureTlsCard = SettingCard(
             FluentIcon.DEVELOPER_TOOLS,
-            self.tr("允许自签 HTTPS 证书"),
-            self.tr("仅在使用自签名 HTTPS 反向代理证书时开启"),
+            self.tr("允许自签证书"),
+            self.tr("使用自签 HTTPS 证书时开启"),
             self.connectionGroup,
         )
         self.insecureTlsSwitch = SwitchButton(self.insecureTlsCard)
@@ -724,20 +726,20 @@ class NasSettingPage(QWidget):
         self.socks5Card = SettingCard(
             FluentIcon.COMMAND_PROMPT,
             self.tr("SOCKS5 代理"),
-            self.tr("可选，用于 EasyTier --no-tun 等代理转发（如 127.0.0.1:1080）"),
+            self.tr("留空直连，如 127.0.0.1:1080"),
             self.connectionGroup,
         )
         self.socks5Edit = LineEdit(self.socks5Card)
         self.socks5Edit.setMinimumWidth(220)
         self.socks5Edit.setClearButtonEnabled(True)
-        self.socks5Edit.setPlaceholderText(self.tr("留空表示直连"))
+        self.socks5Edit.setPlaceholderText(self.tr("留空直连"))
         addCardWidget(self.socks5Card, self.socks5Edit)
 
         # Per-server Auto connect
         self.autoConnectCard = SettingCard(
             FluentIcon.SYNC,
-            self.tr("启动时自动连接此 NAS"),
-            self.tr("桌面端启动后自动连接当前服务器并同步下载任务"),
+            self.tr("启动时自动连接"),
+            self.tr("启动软件时自动连接这台服务器"),
             self.connectionGroup,
         )
         self.autoConnectSwitch = SwitchButton(self.autoConnectCard)
@@ -747,7 +749,7 @@ class NasSettingPage(QWidget):
         self.defaultTargetCard = SettingCard(
             FluentIcon.DOWNLOAD,
             self.tr("默认下载目标"),
-            self.tr("打开新建任务窗口时的默认下载位置"),
+            self.tr("新建任务时默认选中的下载设备"),
             self.connectionGroup,
         )
         self.targetCombo = ComboBox(self.defaultTargetCard)
@@ -770,14 +772,14 @@ class NasSettingPage(QWidget):
 
     def _initSyncGroup(self) -> None:
         self.syncGroup = CollapsibleSettingCardGroup(
-            self.tr("下载目录与同步"), "fnos_sync", self.container
+            self.tr("目录与同步"), "fnos_sync", self.container
         )
         self.syncGroup._setCollapsed(False, animate=False)
 
         self.defaultFolderCard = SettingCard(
             FluentIcon.FOLDER,
-            self.tr("NAS 默认保存目录"),
-            self.tr("未设置（将使用 NAS 默认共享目录）"),
+            self.tr("默认保存目录"),
+            self.tr("未设置，将使用 NAS 默认目录"),
             self.syncGroup,
         )
         self.browseFolderBtn = PushButton(FluentIcon.FOLDER, self.tr("浏览目录"), self.defaultFolderCard)
@@ -789,8 +791,8 @@ class NasSettingPage(QWidget):
 
         self.syncPcSettingsCard = SettingCard(
             FluentIcon.SYNC,
-            self.tr("同步 PC 设置到 NAS"),
-            self.tr("自动同步下载线程、限速与视频画质/音轨/弹幕/字幕等功能包选项，不同步下载目录与代理"),
+            self.tr("同步本机设置"),
+            self.tr("自动同步线程、限速和画质等选项，不同步路径和代理"),
             self.syncGroup,
         )
         self.syncPcSettingsSwitch = SwitchButton(self.syncPcSettingsCard)
@@ -799,8 +801,8 @@ class NasSettingPage(QWidget):
         self.syncActionCard = PrimaryPushSettingCard(
             self.tr("立即同步"),
             FluentIcon.UPDATE,
-            self.tr("立即同步 PC 设置"),
-            self.tr("连接 NAS 后将自动同步 PC 端设置"),
+            self.tr("手动同步设置"),
+            self.tr("连接后将自动同步本机设置"),
             self.syncGroup,
         )
         self.syncNowButton = self.syncActionCard.button
@@ -814,18 +816,18 @@ class NasSettingPage(QWidget):
 
     def _initRuntimesGroup(self) -> None:
         self.runtimesGroup = CollapsibleSettingCardGroup(
-            self.tr("NAS 运行组件"), "fnos_runtimes", self.container
+            self.tr("外部运行时"), "fnos_runtimes", self.container
         )
         self.runtimesGroup._setCollapsed(False, animate=False)
 
         self.runtimesSummaryCard = SettingCard(
             FluentIcon.APPLICATION,
-            self.tr("运行组件状态"),
-            self.tr("正在获取飞牛 NAS 运行组件状态..."),
+            self.tr("运行时状态"),
+            self.tr("正在获取 NAS 运行时状态..."),
             self.runtimesGroup,
         )
         self.refreshRuntimesBtn = ToolButton(FluentIcon.SYNC, self.runtimesSummaryCard)
-        self.refreshRuntimesBtn.setToolTip(self.tr("刷新组件状态"))
+        self.refreshRuntimesBtn.setToolTip(self.tr("刷新状态"))
         self.refreshRuntimesBtn.installEventFilter(ToolTipFilter(self.refreshRuntimesBtn))
         addCardWidget(self.runtimesSummaryCard, self.refreshRuntimesBtn)
 
@@ -835,7 +837,7 @@ class NasSettingPage(QWidget):
 
     def _initRemoteGeneralGroup(self) -> None:
         self.remoteGeneralGroup = CollapsibleSettingCardGroup(
-            self.tr("NAS 独立通用设置"), "fnos_remote_general", self.container
+            self.tr("NAS 下载设置"), "fnos_remote_general", self.container
         )
         self.remoteGeneralGroup._setCollapsed(False, animate=False)
 
@@ -911,6 +913,36 @@ class NasSettingPage(QWidget):
         self.remoteGeneralGroup.hide()
         self.addSettingGroup(self.remoteGeneralGroup)
 
+    def _initUpdateGroup(self) -> None:
+        self.updateGroup = CollapsibleSettingCardGroup(
+            self.tr("版本与更新"), "fnos_update", self.container
+        )
+        self.updateGroup._setCollapsed(False, animate=False)
+
+        updater = getattr(self._pack, "updater", None)
+        curVer = str(getattr(updater, "currentVersion", "") or "")
+        self.updateCard = SettingCard(
+            FluentIcon.UPDATE,
+            self.tr("NAS 功能包更新"),
+            self.tr("当前版本: v{0}").format(curVer) if curVer else self.tr("检查 NAS 功能包新版本"),
+            self.updateGroup,
+        )
+        self._updateActionsWidget = QWidget(self.updateCard)
+        updateActionsLayout = QHBoxLayout(self._updateActionsWidget)
+        updateActionsLayout.setContentsMargins(0, 0, 0, 0)
+        updateActionsLayout.setSpacing(8)
+
+        self.releaseNotesBtn = PushButton(FluentIcon.CHAT, self.tr("更新日志"), self._updateActionsWidget)
+        self.releaseNotesBtn.hide()
+        self.updateActionBtn = PrimaryPushButton(self.tr("检查更新"), self._updateActionsWidget)
+
+        updateActionsLayout.addWidget(self.releaseNotesBtn, 0, Qt.AlignmentFlag.AlignVCenter)
+        updateActionsLayout.addWidget(self.updateActionBtn, 0, Qt.AlignmentFlag.AlignVCenter)
+        addCardWidget(self.updateCard, self._updateActionsWidget)
+
+        self.updateGroup.addSettingCard(self.updateCard)
+        self.addSettingGroup(self.updateGroup)
+
     def _initLayout(self) -> None:
         self.hBoxLayout.setContentsMargins(0, 0, 0, 0)
         self.hBoxLayout.setSpacing(0)
@@ -940,6 +972,13 @@ class NasSettingPage(QWidget):
         self.syncActionCard.clicked.connect(self._onSyncNowClicked)
         self.syncPcSettingsSwitch.checkedChanged.connect(self._onSyncModeChanged)
         self.refreshRuntimesBtn.clicked.connect(self._onRefreshRuntimesClicked)
+        self.updateActionBtn.clicked.connect(self._onUpdateActionClicked)
+        self.releaseNotesBtn.clicked.connect(self._onReleaseNotesClicked)
+
+        updater = getattr(self._pack, "updater", None)
+        if updater is not None and hasattr(updater, "changed"):
+            updater.changed.connect(self._onPackUpdateChanged)
+            self.destroyed.connect(lambda *_, u=updater: self._disconnectUpdater(u))
 
         self.remotePreBlockSpin.valueChanged.connect(lambda v: self._commitRemoteSetting("preBlockNum", int(v)))
         self.remoteMaxTaskSpin.valueChanged.connect(lambda v: self._commitRemoteSetting("maxTaskNum", int(v)))
@@ -1008,7 +1047,11 @@ class NasSettingPage(QWidget):
     def _allowedGroups(self) -> set[CollapsibleSettingCardGroup]:
         connected = bool(self._client.isConnected)
         syncOn = self._isSyncPcSettingsEnabled()
-        groups: set[CollapsibleSettingCardGroup] = {self.connectionGroup, self.syncGroup}
+        groups: set[CollapsibleSettingCardGroup] = {
+            self.connectionGroup,
+            self.syncGroup,
+            self.updateGroup,
+        }
         if connected:
             groups.add(self.runtimesGroup)
             if not syncOn:
@@ -1102,7 +1145,7 @@ class NasSettingPage(QWidget):
         name = prof.displayName if prof is not None else self._activeServerId()
         dialog = MessageBox(
             self.tr("删除服务器"),
-            self.tr("确定要删除服务器「{0}」的配置吗？不会影响 NAS 上的已下载文件。").format(name),
+            self.tr('确定要删除服务器 "{0}" 的配置吗？不会影响 NAS 上的已下载文件。').format(name),
             self.window(),
         )
         confirmed = dialog.exec()
@@ -1237,7 +1280,7 @@ class NasSettingPage(QWidget):
             or str(getattr(self._client, "lastFolder", "") or "").strip()
             or getattr(self._client, "defaultRoot", "")
         )
-        self.defaultFolderCard.setContent(folder or self.tr("未设置（将使用 NAS 默认共享目录）"))
+        self.defaultFolderCard.setContent(folder or self.tr("未设置，将使用 NAS 默认目录"))
 
     def _refreshConnectionBanner(self, connected: bool, statusText: str) -> None:
         isConnecting = bool(getattr(self._client, "isConnecting", False))
@@ -1254,9 +1297,10 @@ class NasSettingPage(QWidget):
                 or platformLabel
             )
             self.statusCard.setTitle(self.tr("已连接到 {0}").format(name))
-            self.statusCard.setContent(
-                f"{platformLabel} · {addrText}" + (f" · {statusText}" if statusText else "")
-            )
+            detail = f"{platformLabel} ({addrText})" if addrText else platformLabel
+            if statusText and statusText != "已连接":
+                detail = f"{detail}，{statusText}"
+            self.statusCard.setContent(detail)
             self.connectButton.setText(self.tr("断开连接"))
         elif isConnecting:
             self.statusCard.setTitle(self.tr("正在连接 NAS..."))
@@ -1268,7 +1312,7 @@ class NasSettingPage(QWidget):
             self.connectButton.setText(self.tr("立即重试"))
         else:
             self.statusCard.setTitle(self.tr("未连接到 NAS"))
-            self.statusCard.setContent(statusText or self.tr("配置 NAS 地址并完成配对后即可同步与远程下载"))
+            self.statusCard.setContent(statusText or self.tr("连接后可同步任务和远程下载"))
             self.connectButton.setText(self.tr("立即连接"))
 
         self.browseFolderBtn.setEnabled(connected)
@@ -1427,7 +1471,7 @@ class NasSettingPage(QWidget):
 
     def _onScanFinished(self, devices: list[dict[str, Any]]) -> None:
         self.scanButton.setEnabled(True)
-        self.scanButton.setText(self.tr("扫描网络"))
+        self.scanButton.setText(self.tr("扫描"))
         self.scanSpinner.stop()
         self.scanSpinner.hide()
         self._clearDeviceCards()
@@ -1435,7 +1479,7 @@ class NasSettingPage(QWidget):
         if not devices:
             InfoBar.warning(
                 self.tr("未发现 NAS 设备"),
-                self.tr("请确认飞牛 fnOS 或 Docker NAS 端已开启「PC 桌面端互联」，或检查 Tailscale / EasyTier 状态"),
+                self.tr("请确认 NAS 端已开启 PC 桌面端互联，或检查局域网和组网状态"),
                 duration=4000,
                 position=InfoBarPosition.BOTTOM_RIGHT,
                 parent=self.window(),
@@ -1459,7 +1503,7 @@ class NasSettingPage(QWidget):
                 parts.append(f"v{version}")
             if isinstance(latMs, (int, float)) and latMs > 0:
                 parts.append(f"{latMs:.0f}ms")
-            subtitle = " · ".join(parts)
+            subtitle = " | ".join(parts)
 
             card = PushSettingCard(
                 self.tr("填入当前"),
@@ -1483,7 +1527,7 @@ class NasSettingPage(QWidget):
 
     def _onScanFailed(self, error: Exception) -> None:
         self.scanButton.setEnabled(True)
-        self.scanButton.setText(self.tr("扫描网络"))
+        self.scanButton.setText(self.tr("扫描"))
         self.scanSpinner.stop()
         self.scanSpinner.hide()
         InfoBar.error(
@@ -1537,7 +1581,7 @@ class NasSettingPage(QWidget):
         self._clearDeviceCards()
         InfoBar.success(
             self.tr("已填入 NAS 地址"),
-            self.tr("{0}，请点击「一键配对」或「立即连接」").format(url),
+            self.tr("{0}，请点击一键配对或立即连接").format(url),
             duration=3500,
             position=InfoBarPosition.BOTTOM_RIGHT,
             parent=self.window(),
@@ -1576,7 +1620,7 @@ class NasSettingPage(QWidget):
             displayName = hostname or slot.displayName
             InfoBar.success(
                 self.tr("已配置服务器"),
-                self.tr("{0} ({1})，请点击「一键配对」或「立即连接」").format(displayName, url),
+                self.tr("{0} ({1})，请点击一键配对或立即连接").format(displayName, url),
                 duration=3500,
                 position=InfoBarPosition.BOTTOM_RIGHT,
                 parent=self.window(),
@@ -1594,7 +1638,7 @@ class NasSettingPage(QWidget):
         self._clearDeviceCards()
         InfoBar.success(
             self.tr("已新增服务器"),
-            self.tr("{0} ({1})，请点击「一键配对」或「立即连接」").format(prof.displayName, url),
+            self.tr("{0} ({1})，请点击一键配对或立即连接").format(prof.displayName, url),
             duration=3500,
             position=InfoBarPosition.BOTTOM_RIGHT,
             parent=self.window(),
@@ -1770,11 +1814,11 @@ class NasSettingPage(QWidget):
         pending = total - installed
         updatable = sum(1 for r in valid if r.get("isInstalled") and r.get("hasUpdate"))
         if total == 0:
-            summary = self.tr("暂无可管理的运行组件")
+            summary = self.tr("暂无可管理的运行时")
         else:
-            summary = self.tr("共 {0} 个组件 · 已安装 {1}，待安装 {2}").format(total, installed, pending)
+            summary = self.tr("共 {0} 项，已安装 {1}，未安装 {2}").format(total, installed, pending)
             if updatable > 0:
-                summary += self.tr(" · {0} 个可更新").format(updatable)
+                summary += self.tr("，{0} 项可更新").format(updatable)
         self.runtimesSummaryCard.setContent(summary)
 
         if (
@@ -1910,7 +1954,7 @@ class NasSettingPage(QWidget):
 
             packTitle = _friendlyPackTitle(packId, str(info.get("name") or ""))
             group = CollapsibleSettingCardGroup(
-                self.tr("NAS · {0}").format(packTitle),
+                self.tr("NAS {0}").format(packTitle),
                 f"fnos_remote_pack_{packId}",
                 self.container,
             )
@@ -2019,3 +2063,86 @@ class NasSettingPage(QWidget):
             ),
             owner=self,
         )
+
+    # ── Pack self-update card ──
+
+    def _disconnectUpdater(self, updater: Any) -> None:
+        try:
+            updater.changed.disconnect(self._onPackUpdateChanged)
+        except (RuntimeError, TypeError):
+            pass
+
+    def _refreshPackUpdateCard(self) -> None:
+        updater = getattr(self._pack, "updater", None)
+        if updater is None:
+            self.updateGroup.hide()
+            return
+        self._onPackUpdateChanged(updater.info)
+
+    def _onPackUpdateChanged(self, info: Any) -> None:
+        stateName = getattr(getattr(info, "state", None), "name", "IDLE")
+        curVer = str(getattr(info, "currentVersion", "") or "")
+        latestVer = str(getattr(info, "latestVersion", "") or "")
+        progress = float(getattr(info, "progress", 0.0) or 0.0)
+        error = str(getattr(info, "error", "") or "").strip()
+        releaseUrl = str(getattr(info, "releaseUrl", "") or "").strip()
+
+        self.releaseNotesBtn.setVisible(bool(releaseUrl))
+
+        if stateName == "CHECKING":
+            self.updateCard.setContent(self.tr("正在检查更新..."))
+            self.updateActionBtn.setText(self.tr("检查中..."))
+            self.updateActionBtn.setEnabled(False)
+        elif stateName == "AVAILABLE":
+            self.updateCard.setContent(
+                self.tr("当前版本: v{0}，最新版本: v{1}").format(curVer, latestVer)
+            )
+            self.updateActionBtn.setText(self.tr("立即更新"))
+            self.updateActionBtn.setEnabled(True)
+        elif stateName == "DOWNLOADING":
+            self.updateCard.setContent(
+                self.tr("正在下载更新 v{0} ({1}%)").format(latestVer, int(progress))
+            )
+            self.updateActionBtn.setText(self.tr("下载中..."))
+            self.updateActionBtn.setEnabled(False)
+        elif stateName == "READY":
+            self.updateCard.setContent(
+                self.tr("更新 v{0} 已就绪，重启软件后生效").format(latestVer or curVer)
+            )
+            self.updateActionBtn.setText(self.tr("重启生效"))
+            self.updateActionBtn.setEnabled(True)
+        elif stateName == "FAILED":
+            self.updateCard.setContent(
+                self.tr("更新失败: {0}").format(error) if error else self.tr("检查或下载更新失败")
+            )
+            self.updateActionBtn.setText(self.tr("重试"))
+            self.updateActionBtn.setEnabled(True)
+        else:
+            if curVer:
+                self.updateCard.setContent(self.tr("当前版本: v{0}").format(curVer))
+            else:
+                self.updateCard.setContent(self.tr("检查 NAS 功能包新版本"))
+            self.updateActionBtn.setText(self.tr("检查更新"))
+            self.updateActionBtn.setEnabled(True)
+
+    def _onUpdateActionClicked(self) -> None:
+        updater = getattr(self._pack, "updater", None)
+        if updater is None:
+            return
+        stateName = getattr(getattr(updater.info, "state", None), "name", "IDLE")
+        if stateName == "AVAILABLE":
+            updater.download()
+        elif stateName == "READY":
+            QCoreApplication.quit()
+        elif stateName == "FAILED" and getattr(updater.info, "downloadUrl", ""):
+            updater.download()
+        else:
+            updater.check()
+
+    def _onReleaseNotesClicked(self) -> None:
+        updater = getattr(self._pack, "updater", None)
+        if updater is None:
+            return
+        url = str(getattr(updater.info, "releaseUrl", "") or "").strip()
+        if url:
+            QDesktopServices.openUrl(QUrl(url))

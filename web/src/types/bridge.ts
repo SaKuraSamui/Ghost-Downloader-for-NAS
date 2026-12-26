@@ -78,6 +78,26 @@ export interface Aria2RpcState { status: string; port?: number; error?: TaskErro
 export interface PeerLinkClient { id: string; clientName: string; address: string; connectedAt: number; }
 export interface PeerLinkState { enabled: boolean; port: number; token: string; connectedPeers: PeerLinkClient[]; }
 export interface PeerPairRequest { id: string; clientName: string; version: string; address: string; }
+export interface UpdateStatus {
+  state: string;
+  version?: string;
+  currentVersion?: string;
+  latestVersion?: string;
+  progress?: number;
+  canSelfUpdate?: boolean;
+  releaseUrl?: string;
+  upgradeCommand?: string;
+  offlineUrl?: string;
+  error?: TaskError | string | null;
+  ignoredVersion?: string;
+}
+export interface ReleaseNotes {
+  version: string;
+  publishedAt?: string;
+  body?: string;
+  releaseUrl?: string;
+  prerelease?: boolean;
+}
 
 export interface PackSchemaField {
   key: string; type: "boolean" | "number" | "string" | "select" | "secret" | "multiline";

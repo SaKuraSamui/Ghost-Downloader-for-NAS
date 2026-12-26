@@ -19,7 +19,7 @@ export interface NasFolderPickerProps {
 
 const FNOS_ERROR_TEXT: Record<string, string> = {
   PERMISSION_DENIED: "当前目录没有访问权限，请检查飞牛应用文件夹权限或切回默认共享目录。",
-  READ_ONLY_DIR: "当前目录仅有只读权限，无法写入下载文件或新建文件夹。请在飞牛系统设置中勾选「读写权限」或切回默认共享目录。",
+  READ_ONLY_DIR: "当前目录仅有只读权限，无法写入下载文件或新建文件夹。请在飞牛系统设置中勾选读写权限或切回默认共享目录。",
   PATH_NOT_FOUND: "目录不存在或外接存储已离线，请切回默认共享目录。",
 };
 const DOCKER_ERROR_TEXT: Record<string, string> = {
@@ -190,7 +190,7 @@ export function NasFolderPicker({ open, onOpenChange, initialPath, onSelect }: N
           <RootGroup title="Docker 挂载目录" hint="通过容器卷映射可见" roots={effectiveRoots} isShare={false} currentPath={currentPath} language={language} onSelect={loadDir} />
         ) : (
           <>
-            <RootGroup title="应用默认共享目录" hint="开箱可用 · 文件管理可见" roots={effectiveRoots.filter((r) => !r.source || r.source === "share")} isShare currentPath={currentPath} language={language} onSelect={loadDir} />
+            <RootGroup title="应用默认共享目录" hint="文件管理可见" roots={effectiveRoots.filter((r) => !r.source || r.source === "share")} isShare currentPath={currentPath} language={language} onSelect={loadDir} />
             <RootGroup title="已授权的 NAS 文件夹" roots={effectiveRoots.filter((r) => r.source === "authorized")} isShare={false} currentPath={currentPath} language={language} onSelect={loadDir} />
           </>
         )}
@@ -214,7 +214,7 @@ export function NasFolderPicker({ open, onOpenChange, initialPath, onSelect }: N
             <div className="flex items-start gap-2">
               <Icon name="warning" size={16} className="mt-0.5 shrink-0" />
               <span className="leading-relaxed">
-                {error ? (error.code && errorMap[error.code]) || error.message : (isDocker ? "当前目录为只读权限，仅支持浏览，无法保存下载文件。请检查 Docker 卷挂载权限或切回默认挂载目录。" : "当前目录为只读权限，仅支持浏览，无法保存下载文件。请在飞牛文件夹权限中勾选「读写权限」或切回默认共享目录。")}
+                {error ? (error.code && errorMap[error.code]) || error.message : (isDocker ? "当前目录为只读权限，仅支持浏览，无法保存下载文件。请检查 Docker 卷挂载权限或切回默认挂载目录。" : "当前目录为只读权限，仅支持浏览，无法保存下载文件。请在飞牛文件夹权限中勾选读写权限或切回默认共享目录。")}
               </span>
             </div>
             {defaultRoot && defaultRoot !== currentPath && (
@@ -267,7 +267,7 @@ export function NasFolderPicker({ open, onOpenChange, initialPath, onSelect }: N
               </button>
               {usbTipsOpen && (
                 <div className="pl-6 text-[11px] leading-relaxed text-[var(--md-sys-color-on-surface-variant)]">
-                  外接 USB / 移动硬盘需先在飞牛「文件管理 → 设置」中将外接存储设为「所有账号可见」，然后再前往应用「文件夹权限」勾选该目录的读写权限并重启应用。
+                  外接 USB / 移动硬盘需先在飞牛文件管理设置中将外接存储设为所有账号可见，再前往应用文件夹权限勾选该目录的读写权限并重启应用。
                 </div>
               )}
             </>

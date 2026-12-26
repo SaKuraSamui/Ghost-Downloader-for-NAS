@@ -104,9 +104,9 @@ export function TaskDetailSheet({ taskId, onClose, onRequestDelete, onRequestChe
               </div>
             )}
             <div className="text-xs text-[var(--md-sys-color-on-surface-variant)]">
-              {isRunning && merged.speed > 0 ? `${formatSpeed(merged.speed)} · ` : ""}
+              {isRunning && merged.speed > 0 ? `${formatSpeed(merged.speed)}，` : ""}
               {formatSizeProgress(merged.received, merged.fileSize)}
-              {upSpeed > 0 ? ` · ↑ ${formatSpeed(upSpeed)}` : ""}
+              {upSpeed > 0 ? `，↑ ${formatSpeed(upSpeed)}` : ""}
             </div>
             {!isCompleted && merged.status !== "FAILED" && merged.progressMode !== "hidden" && (
               <WavyProgress progress={merged.progress} status={merged.status} indeterminate={merged.progressMode === "indeterminate"} />

@@ -50,6 +50,9 @@ ensure_runtime_permissions() {
   if [ -d "${RUNTIME_DIR}/lib" ]; then
     find "${RUNTIME_DIR}/lib" -name '*.so*' -type f ! -executable -exec chmod +x {} + 2>/dev/null || true
   fi
+  if [ -f "${TRIM_APPDEST}/updater" ]; then
+    chmod +x "${TRIM_APPDEST}/updater" 2>/dev/null || true
+  fi
 }
 
 sync_bundled_runtimes() {

@@ -30,7 +30,6 @@ from upstream_bridge import Bridge as UpstreamBridge, deletePermanently  # noqa:
 _BLOCKED = frozenset({
     "start", "stop", "astop", "activate", "call", "request", "version", "isReady",
     "registerMedia", "resolveMedia", "registerPeer", "unregisterPeer", "requestPeerPair",
-    "checkUpdate", "downloadUpdate", "applyUpdate",
     "browserExtension", "regenerateBrowserToken", "setBrowserPairApproval", "installBrowserExtension",
 })
 _JSON_STR_METHODS = frozenset({
@@ -113,11 +112,11 @@ class Bridge(UpstreamBridge):
         nasFs: Any | None = None,
     ) -> None:
         global _LOG_SINK_INSTALLED
-        from app.config.paths import APP_DATA_DIR
+        from app.config.paths import APP_DATA_DIR, APP_DIR
         from app.engine import Engine
         from app.models.pack import PackServices
         from app.services.coroutine_runner import CoroutineRunner
-        from app.services.update_service import UpdateService
+        from server.update_service import NAS_APP_VERSION, NasUpdateService
 
         self._flows, self._loop, self._nasFs = flows, loop, nasFs
         self._isReady = self._isTasksPending = False
@@ -160,7 +159,13 @@ class Bridge(UpstreamBridge):
         self._categoryService, self._speedMeter, self._taskService = e.categoryService, e.speedMeter, e.taskService
         self._nameConflictQueue, self._runtimeStatusService, self._featureService = e.nameConflictQueue, e.runtimeStatusService, e.featureService
         self._browserService, self._aria2RpcService = e.browserService, e.aria2RpcService
-        self._updateService = UpdateService(self._coroutineRunner)
+        self._updateService = NasUpdateService(
+            self._coroutineRunner,
+            platform=detectPlatform(),
+            appDir=APP_DIR,
+            dataDir=APP_DATA_DIR,
+            currentVersion=NAS_APP_VERSION,
+        )
 
         self._loadPacks(PackServices(coroutineRunner=self._coroutineRunner, speedMeter=self._speedMeter))
         cfg.load(f"{APP_DATA_DIR}/UserConfig.json")
@@ -217,9 +222,11 @@ class Bridge(UpstreamBridge):
         self.activate()
         self._emitRuntimes()
         self._emitPackSettings()
+        self._emitUpdate()
         self._flows.setState("nameConflict", None)
         self._emitPeerLink()
         self._emitPeerPairRequest()
+        self._loop.call_later(3.0, self._runStartupChecks)
         self._isReady = True
 
     async def astop(self) -> None:
@@ -598,10 +605,48 @@ class Bridge(UpstreamBridge):
             logger.opt(exception=e).error("Bridge call {} failed", name)
             raise BridgeError("BRIDGE_ERROR", str(e), status=500) from e
 
-    # ---- Disable Android APK auto-update & Browser Extension ----
+    # ---- NAS Self-Update Engine & Disabled Browser Extension ----
 
-    def _runStartupChecks(self): pass
-    def _onUpdateChanged(self, info): pass
-    def _emitUpdate(self): pass
+    def _runStartupChecks(self) -> None:
+        if self._isReady and cfg.shouldCheckUpdateAtStartup.value:
+            self._updateService.check()
+
+    def _onUpdateChanged(self, info) -> None:
+        from server.update_service import UpdateState
+
+        if getattr(info, "targetId", "app") != "app":
+            return
+        if info.state == UpdateState.DOWNLOADING:
+            percent = int(info.progress)
+            if percent == self._lastUpdatePercent:
+                return
+            self._lastUpdatePercent = percent
+        else:
+            self._lastUpdatePercent = None
+        self._emitUpdate()
+
+    def _emitUpdate(self) -> None:
+        info = self._updateService.infoById("app")
+        from server.update_service import NAS_APP_VERSION
+
+        payload = info.toDict(ignoredVersion=cfg.ignoredUpdateVersion.value) if info else {
+            "targetId": "app",
+            "currentVersion": NAS_APP_VERSION,
+            "latestVersion": "",
+            "version": "",
+            "state": "idle",
+            "progress": 0,
+            "error": None,
+            "canSelfUpdate": self._updateService.canSelfUpdate(),
+            "releaseUrl": "",
+            "downloadUrl": "",
+            "upgradeCommand": "",
+            "ignoredVersion": cfg.ignoredUpdateVersion.value,
+        }
+        self._setState("update", payload)
+
+    async def releaseNotes(self, version: str = "") -> dict:
+        return await self._updateService.releaseNotes(version)
+
     def _emitBrowserExtension(self, *_args): pass
     def _emitPairRequest(self, request=None): pass

@@ -12,7 +12,7 @@ import { Icon } from "../md3/Icon";
 import { Switch } from "../md3/Switch";
 import { SelectField, TextArea, TextField } from "../md3/TextField";
 
-/* === 1. DraftFileSelectModal — Hierarchical Multi-file / Episode Picker === */
+/* === 1. DraftFileSelectModal - Hierarchical Multi-file / Episode Picker === */
 
 type TreeRow =
   | { kind: "folder"; depth: number; key: string; label: string; descendants: number[] }
@@ -108,7 +108,7 @@ export function DraftFileSelectModal({ open, item, categories = [], onClose }: D
       open={open}
       onOpenChange={(next) => !next && !saving && onClose()}
       title={`选择文件 (${selectedSet.size}/${editedFiles.length})`}
-      description={selectedSize > 0 ? `${item.name || item.url} · 已选 ${formatSize(selectedSize)}` : item.name || item.url}
+      description={selectedSize > 0 ? `${item.name || item.url}，已选 ${formatSize(selectedSize)}` : item.name || item.url}
       maxWidthClass="max-w-[600px]"
       mobileBottomSheet
       footer={
@@ -209,7 +209,7 @@ export function DraftFileSelectModal({ open, item, categories = [], onClose }: D
   );
 }
 
-/* === 2. DraftEditModal — Direct Engine TaskOptions Editor (No Mirror Struct) === */
+/* === 2. DraftEditModal - Direct Engine TaskOptions Editor (No Mirror Struct) === */
 
 const OPTION_FIELDS: Array<{ key: string; label: string; kind?: "text" | "textarea" | "number" | "headers" | "lines"; rows?: number; placeholder?: string; helperText?: string }> = [
   { key: "url", label: "下载链接" },

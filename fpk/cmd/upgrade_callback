@@ -6,12 +6,15 @@ set -u
 DATA_DIR="${TRIM_PKGVAR}"
 RUNTIME="${TRIM_APPDEST}/runtime"
 
-# 补齐新包中 runtime/bin/* 与 *.so* 的执行权限
+# 补齐新包中 runtime/bin/*、*.so* 与 updater 的执行权限
 if [ -d "${RUNTIME}/bin" ]; then
   chmod +x "${RUNTIME}/bin/"* 2>/dev/null || true
 fi
 if [ -d "${RUNTIME}/lib" ]; then
   find "${RUNTIME}/lib" -name '*.so*' -type f -exec chmod +x {} + 2>/dev/null || true
+fi
+if [ -f "${TRIM_APPDEST}/updater" ]; then
+  chmod +x "${TRIM_APPDEST}/updater" 2>/dev/null || true
 fi
 
 if [ ! -f "${DATA_DIR}/tasks.jsonl" ] && [ -f "${DATA_DIR}/tasks.jsonl.bak" ]; then

@@ -266,7 +266,7 @@ export function TasksView({ onOpenDraftWithUrls, onSelectingChange }: TasksViewP
             {hasLoadedTasks && !query && (
               <>
                 <p className="hidden md:block text-xs text-[var(--md-sys-color-on-surface-variant)] mt-1.5 max-w-sm">{translate(language, "emptyTasksHint")}</p>
-                <p className="md:hidden text-xs text-[var(--md-sys-color-on-surface-variant)] mt-1.5 max-w-xs leading-relaxed">点击右下角「+」按钮或下方按钮添加下载任务</p>
+                <p className="md:hidden text-xs text-[var(--md-sys-color-on-surface-variant)] mt-1.5 max-w-xs leading-relaxed">点击右下角 + 按钮或下方按钮添加下载任务</p>
                 <Button variant="tonal" icon={<Icon name="add" size={18} />} onClick={() => onOpenDraftWithUrls()} className="mt-5">{translate(language, "newTask")}</Button>
               </>
             )}

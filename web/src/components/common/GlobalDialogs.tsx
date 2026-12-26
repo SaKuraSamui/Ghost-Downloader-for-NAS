@@ -78,7 +78,7 @@ export function GlobalDialogs() {
               {!nameConflict.isFolder && typeof nameConflict.existingSize === "number" && (
                 <div className="text-[var(--md-sys-color-on-surface-variant)]">
                   已有大小: {formatSize(nameConflict.existingSize)}
-                  {nameConflict.modifiedAt ? ` · 修改于 ${formatTimestamp(nameConflict.modifiedAt)}` : ""}
+                  {nameConflict.modifiedAt ? `，修改于 ${formatTimestamp(nameConflict.modifiedAt)}` : ""}
                 </div>
               )}
               {typeof nameConflict.newSize === "number" && nameConflict.newSize > 0 && (
