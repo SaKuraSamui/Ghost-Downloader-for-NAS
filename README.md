@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="fpk/ICON_256.PNG" alt="Ghost Downloader for NAS" width="112" height="112" />
+<img src="docs/images/readme-icon.png" alt="Ghost Downloader for NAS" width="112" height="112" />
 
 # Ghost Downloader for NAS
 
