@@ -3,8 +3,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QWidget
 from qfluentwidgets import (
     FluentIcon,
@@ -16,9 +15,6 @@ from qfluentwidgets import (
     PrimaryPushButton,
     PushButton,
 )
-
-from app.config.cfg import cfg
-from app.models.task import TaskError
 
 from .draft_panel import NasDraftController
 from .setting_page import NasSettingPage
@@ -72,11 +68,6 @@ class WindowHook(QObject):
         self._notifiedFailures: set[str] = set()
         self._pendingFailures: dict[str, str] = {}
         self._clusterBound = False
-        self._updaterBound = False
-        self._didStartupUpdateCheck = False
-        self._notifiedUpdateVersion = ""
-        self._updateAvailableBar: InfoBar | None = None
-        self._updateToast: Any = None
 
     def install(self) -> None:
         if self._installed:
@@ -87,7 +78,6 @@ class WindowHook(QObject):
         app.installEventFilter(self)
         self._installed = True
         self._bindClusterSignals()
-        self._bindUpdaterSignals()
         self._scanExistingWidgets()
 
     def uninstall(self) -> None:
@@ -97,9 +87,7 @@ class WindowHook(QObject):
         if app is not None:
             app.removeEventFilter(self)
         self._unbindClusterSignals()
-        self._unbindUpdaterSignals()
         self._closeAllFailureBars()
-        self._closeUpdateWidgets()
         self._notifiedFailures.clear()
         self._pendingFailures.clear()
         self._installed = False
@@ -158,14 +146,8 @@ class WindowHook(QObject):
 
         # 3. Flush any startup auto-connect failure alerts queued before MainWindow appeared
         self._bindClusterSignals()
-        self._bindUpdaterSignals()
         if self._pendingFailures:
             QTimer.singleShot(250, lambda w=window: self._flushPendingFailures(w))
-
-        # 4. Schedule silent pack update check 3s after MainWindow appears (respecting GD3 setting)
-        if not self._didStartupUpdateCheck:
-            self._didStartupUpdateCheck = True
-            QTimer.singleShot(3000, self._maybeCheckPackUpdate)
 
     @staticmethod
     def _hasNavItem(nav: Any, routeKey: str) -> bool:
@@ -409,189 +391,6 @@ class WindowHook(QObject):
     def _closeAllFailureBars(self) -> None:
         for sid in list(self._failedBars):
             self._closeFailureBar(sid)
-
-    # ── Pack self-update notifications (GD3-native InfoBar + ProgressToast) ──
-
-    def _bindUpdaterSignals(self) -> None:
-        if self._updaterBound:
-            return
-        updater = getattr(self._pack, "updater", None)
-        if updater is not None and hasattr(updater, "changed"):
-            updater.changed.connect(self._onPackUpdateChanged)
-            self._updaterBound = True
-
-    def _unbindUpdaterSignals(self) -> None:
-        if not self._updaterBound:
-            return
-        updater = getattr(self._pack, "updater", None)
-        if updater is not None and hasattr(updater, "changed"):
-            try:
-                updater.changed.disconnect(self._onPackUpdateChanged)
-            except (RuntimeError, TypeError):
-                pass
-        self._updaterBound = False
-
-    def _maybeCheckPackUpdate(self) -> None:
-        updater = getattr(self._pack, "updater", None)
-        if updater is None:
-            return
-        shouldCheck = getattr(cfg, "shouldCheckUpdateAtStartup", None)
-        if shouldCheck is not None and not bool(shouldCheck.value):
-            return
-        updater.check()
-
-    def _closeUpdateWidgets(self) -> None:
-        if self._updateAvailableBar is not None:
-            try:
-                self._updateAvailableBar.close()
-            except RuntimeError:
-                pass
-            self._updateAvailableBar = None
-        if self._updateToast is not None:
-            try:
-                self._updateToast.close()
-            except RuntimeError:
-                pass
-            self._updateToast = None
-
-    def _onPackUpdateChanged(self, info: Any) -> None:
-        window = self._findMainWindow()
-        if window is None:
-            return
-        stateName = getattr(getattr(info, "state", None), "name", "")
-        if stateName == "AVAILABLE":
-            latest = str(getattr(info, "latestVersion", "") or "").strip()
-            if not latest or latest == self._notifiedUpdateVersion:
-                return
-            self._notifiedUpdateVersion = latest
-            self._showUpdateAvailableBar(window, info)
-        elif stateName in ("DOWNLOADING", "READY", "FAILED"):
-            if stateName != "DOWNLOADING" and self._updateAvailableBar is not None:
-                try:
-                    self._updateAvailableBar.close()
-                except RuntimeError:
-                    pass
-                self._updateAvailableBar = None
-            self._showUpdateProgressToast(window, info, stateName)
-
-    def _showUpdateAvailableBar(self, window: QWidget, info: Any) -> None:
-        if self._updateAvailableBar is not None:
-            try:
-                self._updateAvailableBar.close()
-            except RuntimeError:
-                pass
-            self._updateAvailableBar = None
-
-        updater = getattr(self._pack, "updater", None)
-        latest = str(getattr(info, "latestVersion", "") or "").strip()
-        releaseUrl = str(getattr(info, "releaseUrl", "") or "").strip()
-
-        bar = InfoBar(
-            icon=FluentIcon.CLOUD,
-            title="检测到 NAS 功能包更新",
-            content=f"最新版本: v{latest}" if latest else "检测到新版本",
-            orient=Qt.Orientation.Horizontal,
-            isClosable=True,
-            duration=-1,
-            position=InfoBarPosition.BOTTOM_RIGHT,
-            parent=window,
-        )
-
-        updateBtn = PrimaryPushButton(FluentIcon.DOWNLOAD, "立即更新")
-        updateBtn.clicked.connect(
-            lambda _=False, b=bar, u=updater: (b.close(), u.download() if u is not None else None)
-        )
-        bar.addWidget(updateBtn)
-
-        if releaseUrl:
-            detailBtn = PushButton(FluentIcon.CHAT, "查看详情")
-            detailBtn.clicked.connect(
-                lambda _=False, url=releaseUrl: QDesktopServices.openUrl(QUrl(url))
-            )
-            bar.addWidget(detailBtn)
-
-        self._updateAvailableBar = bar
-        bar.destroyed.connect(
-            lambda *_, b=bar: setattr(self, "_updateAvailableBar", None) if self._updateAvailableBar is b else None
-        )
-        bar.show()
-        self._stackBelowModals(window, bar)
-
-    def _showUpdateProgressToast(self, window: QWidget, info: Any, stateName: str) -> None:
-        updater = getattr(self._pack, "updater", None)
-        onRetry = (lambda: updater.download()) if updater is not None else (lambda: None)
-
-        try:
-            from types import SimpleNamespace
-            from app.services.update_service import UpdateState
-            from app.view.components.progress_toast import ProgressToast
-
-            mappedState = getattr(UpdateState, stateName, None)
-            if mappedState is not None:
-                if self._updateToast is None or self._updateToast.parentWidget() is not window:
-                    self._updateToast = ProgressToast(onRetry=onRetry, parent=window)
-                    self._updateToast.destroyed.connect(
-                        lambda *_: setattr(self, "_updateToast", None)
-                    )
-                errText = _cleanFailureReason(str(getattr(info, "error", "") or ""))
-                adapted = SimpleNamespace(
-                    state=mappedState,
-                    latestVersion=str(getattr(info, "latestVersion", "") or ""),
-                    progress=float(getattr(info, "progress", 0.0) or 0.0),
-                    error=TaskError(errText) if errText else None,
-                )
-                self._updateToast.setInfo(adapted)
-                self._stackBelowModals(window, self._updateToast)
-                return
-        except Exception:
-            pass
-
-        # Fallback InfoBar when host ProgressToast is unavailable
-        if self._updateToast is not None:
-            try:
-                self._updateToast.close()
-            except RuntimeError:
-                pass
-            self._updateToast = None
-
-        if stateName == "READY":
-            bar = InfoBar(
-                icon=InfoBarIcon.SUCCESS,
-                title="NAS 功能包更新已就绪",
-                content="重启软件后生效",
-                orient=Qt.Orientation.Horizontal,
-                isClosable=True,
-                duration=-1,
-                position=InfoBarPosition.BOTTOM_RIGHT,
-                parent=window,
-            )
-            restartBtn = PrimaryPushButton(FluentIcon.POWER_BUTTON, "重启生效")
-            restartBtn.clicked.connect(QCoreApplication.quit)
-            bar.addWidget(restartBtn)
-        elif stateName == "FAILED":
-            errText = _cleanFailureReason(str(getattr(info, "error", "") or "")) or "下载更新失败"
-            bar = InfoBar(
-                icon=InfoBarIcon.ERROR,
-                title="NAS 功能包更新失败",
-                content=errText,
-                orient=Qt.Orientation.Horizontal,
-                isClosable=True,
-                duration=-1,
-                position=InfoBarPosition.BOTTOM_RIGHT,
-                parent=window,
-            )
-            retryBtn = PrimaryPushButton(FluentIcon.SYNC, "立即重试")
-            retryBtn.clicked.connect(lambda _=False, b=bar: (b.close(), onRetry()))
-            bar.addWidget(retryBtn)
-        else:
-            return
-
-        self._updateToast = bar
-        bar.destroyed.connect(
-            lambda *_, b=bar: setattr(self, "_updateToast", None) if self._updateToast is b else None
-        )
-        bar.show()
-        self._stackBelowModals(window, bar)
 
     def openNasSettings(self, window: QWidget | None = None) -> None:
         target = window if isinstance(window, QWidget) else self._findMainWindow()

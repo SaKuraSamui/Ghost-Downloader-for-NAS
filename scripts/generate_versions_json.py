@@ -60,8 +60,6 @@ def build_versions_payload(
     app_version: str,
     fpk_version: str,
     release_tag: str,
-    pack_version: str,
-    gd_min_version: str,
     dist_dir: Path,
 ) -> dict[str, object]:
     base_download_url = f"https://github.com/{repo}/releases/download/{release_tag}"
@@ -99,14 +97,6 @@ def build_versions_payload(
                 },
             },
         },
-        "packs": {
-            "fnos_pack": {
-                "id": "fnos_pack",
-                "version": pack_version,
-                "gdMinVersion": gd_min_version,
-                **artifact_entry(dist_dir, "fnos_pack.zip", base_download_url),
-            }
-        },
     }
 
 
@@ -115,30 +105,26 @@ def main() -> None:
     parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub 仓库 owner/name")
     parser.add_argument("--version", default=None, help="覆盖 app.version（默认读取 fpk/manifest）")
     parser.add_argument("--tag", default=None, help="Release tag（默认 v<app.version>）")
-    parser.add_argument("--pack-version", default=None, help="覆盖 fnos_pack 版本（默认读取 manifest.toml）")
     parser.add_argument("--dist-dir", default=str(DEFAULT_DIST_DIR), help="产物目录（默认 dist/）")
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT), help="输出路径（默认 versions.json）")
     args = parser.parse_args()
 
     fpk_version = read_fpk_version()
-    manifest_pack_ver, gd_min_version = read_pack_manifest()
+    manifest_pack_ver, _ = read_pack_manifest()
     app_version = args.version or manifest_pack_ver or fpk_version
     release_tag = args.tag or f"v{app_version}"
-    pack_version = args.pack_version or manifest_pack_ver
 
     payload = build_versions_payload(
         repo=args.repo,
         app_version=app_version,
         fpk_version=fpk_version,
         release_tag=release_tag,
-        pack_version=pack_version,
-        gd_min_version=gd_min_version,
         dist_dir=Path(args.dist_dir).expanduser().resolve(),
     )
 
     out_path = Path(args.output).expanduser().resolve()
     out_path.write_bytes((json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-    print(f"[generate_versions_json] Wrote {out_path} (app={app_version}, tag={release_tag}, fnos_pack={pack_version})")
+    print(f"[generate_versions_json] Wrote {out_path} (app={app_version}, tag={release_tag})")
 
 
 if __name__ == "__main__":

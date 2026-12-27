@@ -33,16 +33,5 @@
         }
       }
     }
-  },
-  "packs": {
-    "fnos_pack": {
-      "id": "fnos_pack",
-      "version": "4.7.1.1",
-      "gdMinVersion": "4.6.0",
-      "filename": "fnos_pack.zip",
-      "url": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.1.1/fnos_pack.zip",
-      "size": 82557,
-      "sha256": "c7f0bafc93c1d86ab5be9ff1531912edcc464ec6550722daa2ebf72f903f9d8c"
-    }
   }
 }

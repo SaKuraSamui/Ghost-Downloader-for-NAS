@@ -1003,173 +1003,61 @@ def test_fnos_pack_connection_failure_infobar_per_server() -> None:
     assert "FAILURE_INFOBAR_REGRESSION_OK" in res.stdout
 
 
-@pytest.mark.asyncio
-async def test_fnos_pack_self_update_engine_and_ui(tmp_path: Path) -> None:
-    """Regression (#599/#609): PackUpdateService SHA-256 verification + fnos_pack_pending staging,
-    WindowHook AVAILABLE/READY native update prompts, and NasSettingPage update card."""
-    import hashlib
+def test_fnos_pack_market_manifest_and_no_self_updater(tmp_path: Path) -> None:
+    """Verify fnos_pack delegates updates to Ghost-Downloader-Market (no self-updater)
+    and conforms to Ghost-Downloader-Market manifest & zip conventions."""
+    import tomllib
     import zipfile
-    from aiohttp import web
-    from aiohttp.test_utils import TestServer
+    from scripts.build_desktop_pack import buildDesktopPack
 
-    # Build a minimal valid fnos_pack.zip payload
-    zip_path = tmp_path / "fnos_pack_v9.zip"
-    with zipfile.ZipFile(zip_path, "w") as zf:
-        zf.writestr("manifest.toml", 'id = "fnos_pack"\nname = "fnOS"\nversion = "9.9.9"\n')
-        zf.writestr("pack.py", "# staged pack\n")
-    zip_bytes = zip_path.read_bytes()
-    good_sha = hashlib.sha256(zip_bytes).hexdigest()
-    bad_sha = "0" * 64
+    # 1. Self-updater module must be removed per Ghost-Downloader-Market policy
+    assert not (PACK_DIR / "updater.py").exists()
 
-    state = {"sha": bad_sha}
-    app = web.Application()
+    # 2. manifest.toml must contain complete Ghost-Downloader-Market metadata
+    manifest_data = tomllib.loads((PACK_DIR / "manifest.toml").read_text(encoding="utf-8"))
+    pack_meta = manifest_data.get("pack")
+    assert isinstance(pack_meta, dict)
+    assert pack_meta["id"] == "fnos_pack"
+    assert pack_meta["name"]
+    assert pack_meta["author"] == "SaKuraSamui"
+    assert pack_meta["summary"]
+    assert pack_meta["entry"] == "pack.py"
+    assert pack_meta["class"] == "FnosPack"
+    assert pack_meta["version"]
+    assert pack_meta["gdMinVersion"]
+    assert isinstance(pack_meta["dependencies"], list)
+    assert isinstance(pack_meta["tags"], list) and len(pack_meta["tags"]) >= 1
+    assert pack_meta["homepage"].startswith("https://github.com/")
 
-    async def handle_versions(_req: web.Request) -> web.Response:
-        base = f"http://{_req.host}"
-        return web.json_response({
-            "packs": {
-                "fnos_pack": {
-                    "version": "9.9.9",
-                    "gdMinVersion": "4.6.0",
-                    "url": f"{base}/fnos_pack.zip",
-                    "sha256": state["sha"],
-                    "size": len(zip_bytes),
-                    "releaseUrl": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/tag/v9.9.9",
-                }
-            }
-        })
+    # 3. Packaged zip contains manifest.toml & pack.py, and excludes updater.py
+    built_zip = buildDesktopPack(PACK_DIR, tmp_path / "fnos_pack.zip")
+    with zipfile.ZipFile(built_zip) as zf:
+        names = set(zf.namelist())
+    assert "manifest.toml" in names
+    assert "pack.py" in names
+    assert "updater.py" not in names
 
-    async def handle_zip(_req: web.Request) -> web.Response:
-        return web.Response(body=zip_bytes, content_type="application/zip")
+    # 4. Runtime FnosPack, WindowHook, and NasSettingPage expose no self-updater
+    script = f"""
+    import sys
+    from pathlib import Path
+    from PySide6.QtWidgets import QApplication
+    from app.models.pack import PackManifest
+    from app.loader import loadManifest
 
-    app.router.add_get("/versions.json", handle_versions)
-    app.router.add_get("/fnos_pack.zip", handle_zip)
+    app = QApplication.instance() or QApplication(sys.argv)
+    pack = loadManifest(PackManifest.fromDir(Path({str(PACK_DIR)!r})))
+    from fnos_pack.window_hook import WindowHook
+    from fnos_pack.setting_page import NasSettingPage
 
-    async with TestServer(app) as server:
-        ver_url = f"http://127.0.0.1:{server.port}/versions.json"
-        app_data = tmp_path / "app_data"
-        features_dir = tmp_path / "features"
-        app_data.mkdir()
-        features_dir.mkdir()
-
-        script = f"""
-        import asyncio, sys
-        from pathlib import Path
-        from PySide6.QtWidgets import QApplication, QWidget
-        from qfluentwidgets import FluentIcon, InfoBar, NavigationInterface, NavigationItemPosition
-        from app.models.pack import PackManifest
-        from app.loader import loadManifest
-
-        app = QApplication.instance() or QApplication(sys.argv)
-        pack = loadManifest(PackManifest.fromDir(Path({str(PACK_DIR)!r})))
-        from fnos_pack.updater import PackUpdateInfo, PackUpdateService, PackUpdateState
-        from fnos_pack.window_hook import WindowHook
-        from fnos_pack.setting_page import NasSettingPage
-
-        svc = PackUpdateService(
-            pack,
-            appDataDir=Path({str(app_data)!r}),
-            featuresDir=Path({str(features_dir)!r}),
-            versionsUrls=({ver_url!r},),
-            latestReleaseApiUrl="",
-        )
-
-        # 1. Tampered SHA-256 must fail and NOT create fnos_pack_pending
-        async def run():
-            await svc._checkAsync()
-            assert svc.info.state == PackUpdateState.AVAILABLE and svc.info.latestVersion == "9.9.9", svc.info
-            await svc._downloadAsync()
-            assert svc.info.state == PackUpdateState.FAILED, svc.info
-            assert not (Path({str(features_dir)!r}) / "fnos_pack_pending").exists()
-        asyncio.run(run())
-        print("SHA256_TAMPER_BLOCKED_OK")
-        """
-        res_bad = await asyncio.to_thread(_run_gd3_subprocess, script)
-        assert res_bad.returncode == 0, f"STDOUT:\n{res_bad.stdout}\nSTDERR:\n{res_bad.stderr}"
-        assert "SHA256_TAMPER_BLOCKED_OK" in res_bad.stdout
-
-        # Now flip server to valid SHA-256 and verify staging + WindowHook + NasSettingPage UI
-        state["sha"] = good_sha
-        script_good = f"""
-        import sys
-        from pathlib import Path
-        from PySide6.QtWidgets import QApplication, QWidget
-        from qfluentwidgets import FluentIcon, InfoBar, NavigationInterface, NavigationItemPosition
-        from app.models.pack import PackManifest
-        from app.loader import loadManifest
-
-        app = QApplication.instance() or QApplication(sys.argv)
-        pack = loadManifest(PackManifest.fromDir(Path({str(PACK_DIR)!r})))
-        from fnos_pack.updater import PackUpdateInfo, PackUpdateService, PackUpdateState
-        from fnos_pack.window_hook import WindowHook
-        from fnos_pack.setting_page import NasSettingPage
-
-        svc = PackUpdateService(
-            pack,
-            appDataDir=Path({str(app_data)!r}),
-            featuresDir=Path({str(features_dir)!r}),
-            versionsUrls=({ver_url!r},),
-            latestReleaseApiUrl="",
-        )
-
-        # 2. Valid SHA-256 downloads and atomically stages to features/fnos_pack_pending
-        import asyncio
-        async def run_good():
-            await svc._checkAsync()
-            assert svc.info.state == PackUpdateState.AVAILABLE, svc.info
-            await svc._downloadAsync()
-            assert svc.info.state == PackUpdateState.READY, svc.info
-        asyncio.run(run_good())
-        pending = Path({str(features_dir)!r}) / "fnos_pack_pending"
-        assert (pending / "manifest.toml").is_file() and (pending / "pack.py").is_file()
-
-        # 3. WindowHook AVAILABLE / READY native InfoBar prompts
-        class MainWindow(QWidget):
-            def __init__(self):
-                super().__init__()
-                self.resize(1000, 700)
-                self.navigationInterface = NavigationInterface(self, showMenuButton=False, showReturnButton=False)
-                self.navigationInterface.addItem(
-                    routeKey="SettingPage",
-                    icon=FluentIcon.SETTING,
-                    text="设置",
-                    position=NavigationItemPosition.BOTTOM,
-                )
-                self.stackedWidget = QWidget(self)
-            def _showPage(self, routeKey, factory):
-                pass
-
-        mw = MainWindow()
-        mw.show()
-        app.processEvents()
-        hook = WindowHook(pack)
-        hook._attachMainWindow(mw)
-
-        pack.updater.changed.emit(PackUpdateInfo(
-            state=PackUpdateState.AVAILABLE,
-            currentVersion="4.7.1.1",
-            latestVersion="9.9.9",
-            releaseUrl="https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/tag/v9.9.9",
-        ))
-        app.processEvents()
-        bars_avail = [b for b in mw.findChildren(InfoBar) if "NAS 功能包更新" in b.title]
-        assert bars_avail, [b.title for b in mw.findChildren(InfoBar)]
-
-        pack.updater.changed.emit(PackUpdateInfo(
-            state=PackUpdateState.READY,
-            currentVersion="4.7.1.1",
-            latestVersion="9.9.9",
-            progress=100.0,
-        ))
-        app.processEvents()
-        hook.uninstall()
-
-        # 4. NasSettingPage renders 版本与更新 group & updateCard
-        page = NasSettingPage(pack)
-        assert getattr(page, "updateCard", None) is not None
-        assert "版本与更新" in page.updateGroup.titleLabel.text(), page.updateGroup.titleLabel.text()
-        print("SELF_UPDATE_ENGINE_AND_UI_OK")
-        """
-        res_good = await asyncio.to_thread(_run_gd3_subprocess, script_good)
-        assert res_good.returncode == 0, f"STDOUT:\n{res_good.stdout}\nSTDERR:\n{res_good.stderr}"
-        assert "SELF_UPDATE_ENGINE_AND_UI_OK" in res_good.stdout
+    assert not hasattr(pack, "updater"), "FnosPack should not expose self-updater"
+    hook = WindowHook(pack)
+    assert not hasattr(hook, "_maybeCheckPackUpdate")
+    page = NasSettingPage(pack)
+    assert not hasattr(page, "updateGroup")
+    assert not hasattr(page, "updateCard")
+    print("MARKET_COMPLIANT_NO_SELF_UPDATER_OK")
+    """
+    res = _run_gd3_subprocess(script)
+    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "MARKET_COMPLIANT_NO_SELF_UPDATER_OK" in res.stdout

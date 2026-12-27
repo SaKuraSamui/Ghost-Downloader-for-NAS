@@ -1,8 +1,12 @@
 [pack]
 id = "fnos_pack"
 name = "飞牛 NAS 互联"
+author = "SaKuraSamui"
+summary = "适用于 Docker NAS 与飞牛 fnOS 的下载器及桌面端多机互联功能包"
 entry = "pack.py"
 class = "FnosPack"
-dependencies = []
 version = "4.7.1.1"
 gdMinVersion = "4.6.0"
+dependencies = []
+tags = ["NAS", "Docker", "fnOS"]
+homepage = "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS"

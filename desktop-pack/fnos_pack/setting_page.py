@@ -3,8 +3,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QCoreApplication, QRectF, QSignalBlocker, QSize, Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QRectF, QSignalBlocker, QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QListWidgetItem,
@@ -23,7 +23,6 @@ from qfluentwidgets import (
     MessageBox,
     MessageBoxBase,
     PasswordLineEdit,
-    PrimaryPushButton,
     PrimaryPushSettingCard,
     PushButton,
     PushSettingCard,
@@ -557,14 +556,12 @@ class NasSettingPage(QWidget):
         self._initSyncGroup()
         self._initRuntimesGroup()
         self._initRemoteGeneralGroup()
-        self._initUpdateGroup()
         self._initLayout()
         self._bind()
 
         self._refreshServerSelector()
         self._syncFromConfig()
         self._refreshConnectionBanner(self._client.isConnected, self._client.statusText)
-        self._refreshPackUpdateCard()
         self.groupNav.refresh()
 
     @property
@@ -913,36 +910,6 @@ class NasSettingPage(QWidget):
         self.remoteGeneralGroup.hide()
         self.addSettingGroup(self.remoteGeneralGroup)
 
-    def _initUpdateGroup(self) -> None:
-        self.updateGroup = CollapsibleSettingCardGroup(
-            self.tr("版本与更新"), "fnos_update", self.container
-        )
-        self.updateGroup._setCollapsed(False, animate=False)
-
-        updater = getattr(self._pack, "updater", None)
-        curVer = str(getattr(updater, "currentVersion", "") or "")
-        self.updateCard = SettingCard(
-            FluentIcon.UPDATE,
-            self.tr("NAS 功能包更新"),
-            self.tr("当前版本: v{0}").format(curVer) if curVer else self.tr("检查 NAS 功能包新版本"),
-            self.updateGroup,
-        )
-        self._updateActionsWidget = QWidget(self.updateCard)
-        updateActionsLayout = QHBoxLayout(self._updateActionsWidget)
-        updateActionsLayout.setContentsMargins(0, 0, 0, 0)
-        updateActionsLayout.setSpacing(8)
-
-        self.releaseNotesBtn = PushButton(FluentIcon.CHAT, self.tr("更新日志"), self._updateActionsWidget)
-        self.releaseNotesBtn.hide()
-        self.updateActionBtn = PrimaryPushButton(self.tr("检查更新"), self._updateActionsWidget)
-
-        updateActionsLayout.addWidget(self.releaseNotesBtn, 0, Qt.AlignmentFlag.AlignVCenter)
-        updateActionsLayout.addWidget(self.updateActionBtn, 0, Qt.AlignmentFlag.AlignVCenter)
-        addCardWidget(self.updateCard, self._updateActionsWidget)
-
-        self.updateGroup.addSettingCard(self.updateCard)
-        self.addSettingGroup(self.updateGroup)
-
     def _initLayout(self) -> None:
         self.hBoxLayout.setContentsMargins(0, 0, 0, 0)
         self.hBoxLayout.setSpacing(0)
@@ -972,13 +939,6 @@ class NasSettingPage(QWidget):
         self.syncActionCard.clicked.connect(self._onSyncNowClicked)
         self.syncPcSettingsSwitch.checkedChanged.connect(self._onSyncModeChanged)
         self.refreshRuntimesBtn.clicked.connect(self._onRefreshRuntimesClicked)
-        self.updateActionBtn.clicked.connect(self._onUpdateActionClicked)
-        self.releaseNotesBtn.clicked.connect(self._onReleaseNotesClicked)
-
-        updater = getattr(self._pack, "updater", None)
-        if updater is not None and hasattr(updater, "changed"):
-            updater.changed.connect(self._onPackUpdateChanged)
-            self.destroyed.connect(lambda *_, u=updater: self._disconnectUpdater(u))
 
         self.remotePreBlockSpin.valueChanged.connect(lambda v: self._commitRemoteSetting("preBlockNum", int(v)))
         self.remoteMaxTaskSpin.valueChanged.connect(lambda v: self._commitRemoteSetting("maxTaskNum", int(v)))
@@ -1050,7 +1010,6 @@ class NasSettingPage(QWidget):
         groups: set[CollapsibleSettingCardGroup] = {
             self.connectionGroup,
             self.syncGroup,
-            self.updateGroup,
         }
         if connected:
             groups.add(self.runtimesGroup)
@@ -2063,86 +2022,3 @@ class NasSettingPage(QWidget):
             ),
             owner=self,
         )
-
-    # ── Pack self-update card ──
-
-    def _disconnectUpdater(self, updater: Any) -> None:
-        try:
-            updater.changed.disconnect(self._onPackUpdateChanged)
-        except (RuntimeError, TypeError):
-            pass
-
-    def _refreshPackUpdateCard(self) -> None:
-        updater = getattr(self._pack, "updater", None)
-        if updater is None:
-            self.updateGroup.hide()
-            return
-        self._onPackUpdateChanged(updater.info)
-
-    def _onPackUpdateChanged(self, info: Any) -> None:
-        stateName = getattr(getattr(info, "state", None), "name", "IDLE")
-        curVer = str(getattr(info, "currentVersion", "") or "")
-        latestVer = str(getattr(info, "latestVersion", "") or "")
-        progress = float(getattr(info, "progress", 0.0) or 0.0)
-        error = str(getattr(info, "error", "") or "").strip()
-        releaseUrl = str(getattr(info, "releaseUrl", "") or "").strip()
-
-        self.releaseNotesBtn.setVisible(bool(releaseUrl))
-
-        if stateName == "CHECKING":
-            self.updateCard.setContent(self.tr("正在检查更新..."))
-            self.updateActionBtn.setText(self.tr("检查中..."))
-            self.updateActionBtn.setEnabled(False)
-        elif stateName == "AVAILABLE":
-            self.updateCard.setContent(
-                self.tr("当前版本: v{0}，最新版本: v{1}").format(curVer, latestVer)
-            )
-            self.updateActionBtn.setText(self.tr("立即更新"))
-            self.updateActionBtn.setEnabled(True)
-        elif stateName == "DOWNLOADING":
-            self.updateCard.setContent(
-                self.tr("正在下载更新 v{0} ({1}%)").format(latestVer, int(progress))
-            )
-            self.updateActionBtn.setText(self.tr("下载中..."))
-            self.updateActionBtn.setEnabled(False)
-        elif stateName == "READY":
-            self.updateCard.setContent(
-                self.tr("更新 v{0} 已就绪，重启软件后生效").format(latestVer or curVer)
-            )
-            self.updateActionBtn.setText(self.tr("重启生效"))
-            self.updateActionBtn.setEnabled(True)
-        elif stateName == "FAILED":
-            self.updateCard.setContent(
-                self.tr("更新失败: {0}").format(error) if error else self.tr("检查或下载更新失败")
-            )
-            self.updateActionBtn.setText(self.tr("重试"))
-            self.updateActionBtn.setEnabled(True)
-        else:
-            if curVer:
-                self.updateCard.setContent(self.tr("当前版本: v{0}").format(curVer))
-            else:
-                self.updateCard.setContent(self.tr("检查 NAS 功能包新版本"))
-            self.updateActionBtn.setText(self.tr("检查更新"))
-            self.updateActionBtn.setEnabled(True)
-
-    def _onUpdateActionClicked(self) -> None:
-        updater = getattr(self._pack, "updater", None)
-        if updater is None:
-            return
-        stateName = getattr(getattr(updater.info, "state", None), "name", "IDLE")
-        if stateName == "AVAILABLE":
-            updater.download()
-        elif stateName == "READY":
-            QCoreApplication.quit()
-        elif stateName == "FAILED" and getattr(updater.info, "downloadUrl", ""):
-            updater.download()
-        else:
-            updater.check()
-
-    def _onReleaseNotesClicked(self) -> None:
-        updater = getattr(self._pack, "updater", None)
-        if updater is None:
-            return
-        url = str(getattr(updater.info, "releaseUrl", "") or "").strip()
-        if url:
-            QDesktopServices.openUrl(QUrl(url))

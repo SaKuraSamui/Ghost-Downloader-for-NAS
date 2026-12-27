@@ -15,7 +15,7 @@
 <img src="https://ziadoua.github.io/m3-Markdown-Badges/badges/React/react2.svg" alt="React" height="30" />
 </p>
 
-[下载发布版](https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases) | [反馈问题](https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/issues) | [上游项目](https://github.com/XiaoYouChR/Ghost-Downloader-3)
+[下载发布版](https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases) | [功能包市场](https://github.com/XiaoYouChR/Ghost-Downloader-Market) | [反馈问题](https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/issues) | [上游项目](https://github.com/XiaoYouChR/Ghost-Downloader-3)
 
 <br />
 
@@ -106,7 +106,13 @@ docker compose up -d
 
 ### 3. 桌面端互联功能包（`fnos_pack`）
 
-需要官方 Ghost Downloader 3（`v4.6.0+`），运行一键安装命令后重启桌面端即可：
+需要官方 Ghost Downloader 3（`v4.6.0+`），已并入官方社区功能包市场 [Ghost Downloader Market](https://github.com/XiaoYouChR/Ghost-Downloader-Market)：
+
+#### 方式一：插件市场一键安装与自动更新（推荐）
+
+在 Ghost Downloader 桌面端左侧导航栏打开 **功能包**，搜索 **飞牛 NAS 互联**（`fnos_pack`）点击安装即可；后续版本更新由插件市场统一自动同步，无需额外更新工具。
+
+#### 方式二：手动命令行安装（旧版本或离线环境）
 
 * **Windows (PowerShell)**：
   ```powershell
@@ -116,7 +122,8 @@ docker compose up -d
   ```bash
   curl -fsSL https://raw.githubusercontent.com/SaKuraSamui/Ghost-Downloader-for-NAS/main/scripts/install_fnos_pack.sh | bash
   ```
-* **使用方式**：重启后打开左侧栏 "NAS 设置"，添加服务器并扫描局域网 / Tailscale / EasyTier（或直接填写 `https://...` 反代地址），一键配对或填入配对令牌即可管理多台 NAS。
+
+* **使用方式**：安装并重启后打开左侧栏 "NAS 设置"，添加服务器并扫描局域网 / Tailscale / EasyTier（或直接填写 `https://...` 反代地址），一键配对或填入配对令牌即可管理多台 NAS。
 
 ## 源码构建
 
