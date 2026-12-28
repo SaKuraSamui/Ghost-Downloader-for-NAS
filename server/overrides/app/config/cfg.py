@@ -16,6 +16,5 @@ AndroidConfig.peerLinkToken = ConfigItem("PeerLink", "Token", "")
 AndroidConfig.serverId = ConfigItem("PeerLink", "ServerId", "")
 AndroidConfig.allowRemotePairing = ConfigItem("PeerLink", "AllowRemotePairing", True, BoolValidator())
 AndroidConfig.isDiscoverEnabled = ConfigItem("PeerLink", "DiscoverEnabled", True, BoolValidator())
-AndroidConfig._index = AndroidConfig.index
 AndroidConfig.file = property(lambda self: self._path or "")
 cfg.index()

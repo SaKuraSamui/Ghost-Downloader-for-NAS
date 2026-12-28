@@ -10,7 +10,7 @@ import { formatSize, formatTaskError, isValidPath } from "../../utils/format";
 import { NasFolderPicker } from "../common/NasFolderPicker";
 import { Button, IconButton } from "../md3/Button";
 import { Dialog } from "../md3/Dialog";
-import { Icon, type IconName } from "../md3/Icon";
+import { getFileIcon, Icon, type IconName } from "../md3/Icon";
 import { Slider } from "../md3/Slider";
 import { TextArea, TextField } from "../md3/TextField";
 import { DraftEditModal, DraftFileSelectModal } from "./DraftEditModal";
@@ -24,13 +24,7 @@ export interface DraftModalProps {
 function getDraftItemIcon(item: DraftItem): IconName {
   if (item.error) return "error";
   if (/bili|yt|m3u8|ffmpeg/i.test(item.packId || "")) return "video";
-  const lower = (item.name || item.url || "").toLowerCase();
-  if (/\.(mp4|mkv|webm|mov|avi|flv|ts)$/.test(lower)) return "video";
-  if (/\.(mp3|flac|wav|aac|m4a|ogg|opus)$/.test(lower)) return "audio";
-  if (/\.(zip|rar|7z|tar|gz|xz|zst)$/.test(lower)) return "archive";
-  if (/\.(png|jpe?g|webp|gif|bmp|svg)$/.test(lower)) return "image";
-  if (/\.(iso|img|dmg)$/.test(lower)) return "disc";
-  return "file";
+  return getFileIcon(item.name || item.url || "");
 }
 
 export function DraftModal({ open, onOpenChange, initialUrls }: DraftModalProps) {
@@ -196,8 +190,8 @@ export function DraftModal({ open, onOpenChange, initialUrls }: DraftModalProps)
                 {draft.items.map((item) => {
                   const packUi = getPackUi(item.packId);
                   const controls = Array.isArray(item.packFields?.controls) ? (item.packFields.controls as DraftControl[]) : [];
-                  const probingKinds = ((item as DraftItem & { probingKinds?: string[] }).probingKinds) ?? [];
-                  const probeErrors = ((item as DraftItem & { probeErrors?: Record<string, { message?: string; params?: Record<string, unknown> }> }).probeErrors) ?? {};
+                  const probingKinds = item.probingKinds ?? [];
+                  const probeErrors = item.probeErrors ?? {};
                   const canInteract = !working && !item.isParsing && !item.error;
                   const selectedFileCount = item.files.filter((f) => f.isSelected).length;
                   const matchedCat = categories.categories.find((c) => c.categoryId === item.categoryId);

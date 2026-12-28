@@ -16,12 +16,14 @@ DEFAULT_DEST = REPO_ROOT / "server" / "vendor_engine"
 
 APP_EXCLUDED_DIRS = {"view", "assets", "__pycache__"}
 APP_EXCLUDED_REL_FILES = {
-    "startup.py", "signal_bus.py", "cli.py", "config/cfg.py", "config/paths.py",
+    "startup.py", "signal_bus.py", "cli.py", "markdown.py",
+    "config/cfg.py", "config/paths.py",
+    "models/market.py",
     "platform/application.py", "platform/cli_install.py", "platform/desktop.py",
     "platform/desktop_keepalive.py", "platform/desktop_notification.py",
     "platform/file_association.py", "platform/hidden_subprocess.py",
     "platform/instance.py", "platform/run_at_login.py", "platform/url_scheme.py",
-    "platform/windows.py", "services/plan.py",
+    "platform/windows.py", "services/market_service.py", "services/plan.py",
 }
 
 HEADLESS_PACKS = (

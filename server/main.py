@@ -22,7 +22,7 @@ from loguru import logger
 
 from server.bootstrap import VENDOR_ENGINE_DIR, setup_engine_paths
 from server.flow_hub import FlowHub
-from server.nas_fs import FsError, NasFilesystem, RootSpec
+from server.nas_fs import FsError, NasFilesystem, RootSpec, _defaultWritable
 from server.platform_env import (
     DEFAULT_STREAM_TOKEN_TTL,
     PlatformEnv,
@@ -39,7 +39,9 @@ from server.platform_env import (
 
 setup_engine_paths()
 
-CHUNK_SIZE, MAX_MEDIA_BYTES = 64 * 1024, 10 * 1024 * 1024
+from app.config.cfg import cfg  # noqa: E402
+
+CHUNK_SIZE, MAX_MEDIA_BYTES = 256 * 1024, 10 * 1024 * 1024
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _MEDIA_MIME_TYPES = {
     ".mp4": "video/mp4",
@@ -99,8 +101,6 @@ def _isHttpsRequest(request: web.Request) -> bool:
 
 
 def _hasValidPeerToken(request: web.Request) -> bool:
-    from app.config.cfg import cfg
-
     expected = (cfg.peerLinkToken.value or "").strip()
     provided = _extractPeerToken(request)
     return bool(expected and provided and hmac.compare_digest(provided, expected))
@@ -113,8 +113,6 @@ def _hasValidStreamToken(request: web.Request) -> bool:
     taskId = request.match_info.get("task_id", "").strip()
     if not taskId:
         return False
-    from app.config.cfg import cfg
-
     secret = (cfg.peerLinkToken.value or "").strip()
     return verifyStreamToken(secret, taskId, st)
 
@@ -387,15 +385,28 @@ async def _streamLocalFile(
     resp = web.StreamResponse(status=status, headers=headers)
     await resp.prepare(request)
     if length > 0:
+        def _openAt() -> Any:
+            fh = filePath.open("rb")
+            try:
+                if start > 0:
+                    fh.seek(start)
+                return fh
+            except Exception:
+                fh.close()
+                raise
+
+        f = None
         try:
-            with filePath.open("rb") as f:
-                f.seek(start)
-                rem = length
-                while rem > 0 and (chunk := await asyncio.to_thread(f.read, min(CHUNK_SIZE, rem))):
-                    await resp.write(chunk)
-                    rem -= len(chunk)
+            f = await asyncio.to_thread(_openAt)
+            rem = length
+            while rem > 0 and (chunk := await asyncio.to_thread(f.read, min(CHUNK_SIZE, rem))):
+                await resp.write(chunk)
+                rem -= len(chunk)
         except (FileNotFoundError, ConnectionResetError, asyncio.CancelledError):
             return resp
+        finally:
+            if f is not None:
+                f.close()
     try:
         await resp.write_eof()
     except (ConnectionResetError, asyncio.CancelledError):
@@ -431,7 +442,8 @@ async def _isPublicRedirectTarget(url: str) -> bool:
 async def _getHttpClient(app: web.Application) -> ClientSession:
     session = app[APP_HTTP_CLIENT]
     if session is None or session.closed:
-        return ClientSession(timeout=ClientTimeout(total=15))
+        session = ClientSession(timeout=ClientTimeout(total=15))
+        app[APP_HTTP_CLIENT] = session
     return session
 
 
@@ -507,12 +519,8 @@ def build_default_nas_fs(platformEnv: PlatformEnv | None = None) -> NasFilesyste
                 except OSError:
                     pass
             specs.append(RootSpec(path=p, source="mount"))
-        fs = NasFilesystem(roots=specs, defaultFolder=specs[0].path)
-        # Prefer first writable mount root as default when specs[0] is read-only (:ro)
-        writableRoot = next((r["path"] for r in fs.listRoots()["roots"] if r["writable"]), None)
-        if writableRoot and Path(writableRoot) != fs.defaultFolder:
-            return NasFilesystem(roots=specs, defaultFolder=Path(writableRoot))
-        return fs
+        defaultRoot = next((s.path for s in specs if _defaultWritable(s.path)), specs[0].path)
+        return NasFilesystem(roots=specs, defaultFolder=defaultRoot)
 
     from app.config.paths import DOWNLOAD_DIR, getAuthorizedRoots, getShareRoots
     shareRoots = list(getShareRoots())

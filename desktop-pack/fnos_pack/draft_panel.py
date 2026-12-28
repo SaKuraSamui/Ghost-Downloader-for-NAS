@@ -24,8 +24,6 @@ from qfluentwidgets import (
     FluentIcon,
     IconWidget,
     ImageLabel,
-    InfoBar,
-    InfoBarPosition,
     LineEdit,
     ListWidget,
     MenuIndicatorType,
@@ -48,13 +46,39 @@ from app.view.components.labels import EditableLabel, ElidedLabel
 from app.view.components.range_slider import RangeSlider
 from app.view.components.track_bar import MenuTrackButton, TrackButton
 
-from .setting_page import NasFolderDialog, serverStatusDotIcon
+from .setting_page import NasFolderDialog, populateServerCombo, showInfoBar
 from .task import _parseError
 
 if TYPE_CHECKING:
     from app.view.dialogs.task_draft import TaskDraftDialog
 
 MENU_ROW_HEIGHT = 36
+
+_FILE_ICON_PROVIDER: QFileIconProvider | None = None
+_FILE_ICON_CACHE: dict[str, QPixmap] = {}
+
+
+def _fileExtKey(name: str) -> str:
+    dot = name.rfind(".")
+    if dot >= 0 and "/" not in name[dot:] and "\\" not in name[dot:]:
+        return name[dot:].lower()
+    return ""
+
+
+def _fileIconPixmap(name: str) -> QPixmap:
+    """Return cached 16x16 OS file icon pixmap keyed by file extension."""
+    global _FILE_ICON_PROVIDER
+    ext = _fileExtKey(name)
+    cached = _FILE_ICON_CACHE.get(ext)
+    if cached is not None:
+        return cached
+    if _FILE_ICON_PROVIDER is None:
+        _FILE_ICON_PROVIDER = QFileIconProvider()
+    pix = _FILE_ICON_PROVIDER.icon(QFileInfo(f"file{ext}" if ext else "file")).pixmap(16, 16)
+    if len(_FILE_ICON_CACHE) >= 128:
+        _FILE_ICON_CACHE.pop(next(iter(_FILE_ICON_CACHE)))
+    _FILE_ICON_CACHE[ext] = pix
+    return pix
 
 
 def _formatRemoteError(error: Any) -> str:
@@ -71,13 +95,7 @@ def _formatRemoteError(error: Any) -> str:
             if parsed.params:
                 for k, v in parsed.params.items():
                     text = text.replace(f"{{{k}}}", str(v))
-    elif isinstance(error, dict):
-        text = str(error.get("message") or "")
-        params = error.get("params")
-        if isinstance(params, dict):
-            for k, v in params.items():
-                text = text.replace(f"{{{k}}}", str(v))
-    else:
+    elif not isinstance(error, dict):
         text = str(error)
 
     text = text.replace("：{detail}", "").replace(": {detail}", "").replace("{detail}", "").strip()
@@ -348,8 +366,39 @@ class NasDraftCard(QWidget):
         self._trimButton: TrackButton | None = None
         self._rangeSlider: RangeSlider | None = None
         self._files: list[dict[str, Any]] = []
+        self._controlButtons: dict[str, QWidget] = {}
+        self._controlSignature: tuple[Any, ...] = ()
+        self._coverUrl: str = ""
+        self._iconExt: str = ""
         self.setFixedHeight(self.CARD_HEIGHT)
         self._initUI()
+
+    @staticmethod
+    def _computeControlSignature(item: dict[str, Any]) -> tuple[Any, ...]:
+        packFields = item.get("packFields") if isinstance(item.get("packFields"), dict) else {}
+        controls = packFields.get("controls") if isinstance(packFields.get("controls"), list) else []
+        ctrlSig = tuple(
+            (
+                str(c.get("id") or ""),
+                bool(c.get("isToggle")),
+                bool(c.get("isMultiple")),
+                bool(c.get("isOptional")),
+            )
+            for c in controls
+            if isinstance(c, dict) and c.get("id")
+        )
+        files = item.get("files") if isinstance(item.get("files"), list) else []
+        validFiles = [f for f in files if isinstance(f, dict)]
+        duration = int(packFields.get("duration") or 0)
+        canProbePlaylist = bool(packFields.get("canProbePlaylist"))
+        return (ctrlSig, duration > 0, len(validFiles) > 1, canProbePlaylist)
+
+    def _formatSizeText(self, fileSize: int, files: list[dict[str, Any]]) -> str:
+        sizeText = toReadableSize(fileSize) if fileSize > 1 else "--"
+        if len(files) > 1:
+            selectedCount = sum(1 for f in files if f.get("isSelected", True))
+            sizeText = self.tr("{0}/{1} 个文件，{2}").format(selectedCount, len(files), sizeText)
+        return sizeText
 
     def _initUI(self) -> None:
         item = self._item
@@ -364,6 +413,9 @@ class NasDraftCard(QWidget):
         endTime = int(packFields.get("endTime") or 0)
         self._hasPreview = bool(packFields.get("hasPreview"))
         canProbePlaylist = bool(packFields.get("canProbePlaylist"))
+        self._coverUrl = coverUrl
+        self._iconExt = _fileExtKey(name)
+        self._controlSignature = self._computeControlSignature(item)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 2, 10, 2)
@@ -372,7 +424,7 @@ class NasDraftCard(QWidget):
         # 16x16 left icon matching PC DraftCard so nameLabel X-coordinate aligns pixel-for-pixel
         self.iconLabel = ImageLabel(self)
         self.iconLabel.setFixedSize(16, 16)
-        self.iconLabel.setImage(QFileIconProvider().icon(QFileInfo(name)).pixmap(16, 16))
+        self.iconLabel.setImage(_fileIconPixmap(name))
         self.iconLabel.setFixedSize(16, 16)
         if coverUrl:
             self.iconLabel.setBorderRadius(3, 3, 3, 3)
@@ -393,11 +445,7 @@ class NasDraftCard(QWidget):
         layout.addWidget(self.nameEdit, 1)
 
         # File size / multi-file summary (same position as PC DraftCard)
-        sizeText = toReadableSize(fileSize) if fileSize > 1 else "--"
-        if len(self._files) > 1:
-            selectedCount = sum(1 for f in self._files if f.get("isSelected", True))
-            sizeText = self.tr("{0}/{1} 个文件，{2}").format(selectedCount, len(self._files), sizeText)
-        self.sizeLabel = BodyLabel(sizeText, self)
+        self.sizeLabel = BodyLabel(self._formatSizeText(fileSize, self._files), self)
         layout.addWidget(self.sizeLabel)
 
         # Compact native TrackButton / MenuTrackButton controls (spacing=4 matching TrackBar)
@@ -411,6 +459,7 @@ class NasDraftCard(QWidget):
                     continue
                 btn = self._buildTrackButton(control)
                 if btn is not None:
+                    self._controlButtons[str(control.get("id") or "")] = btn
                     trackRow.addWidget(btn)
 
             if self._duration > 0:
@@ -541,6 +590,122 @@ class NasDraftCard(QWidget):
                 )
         return btn
 
+    def canUpdateInPlace(self, item: dict[str, Any]) -> bool:
+        return (
+            str(item.get("url") or "") == self._url
+            and self._computeControlSignature(item) == self._controlSignature
+        )
+
+    def updateItem(self, item: dict[str, Any]) -> bool:
+        """Reconcile remote draft item state in place without destroying child widgets."""
+        if not self.canUpdateInPlace(item):
+            return False
+        self._item = item
+        packFields = item.get("packFields") if isinstance(item.get("packFields"), dict) else {}
+        coverUrl = str(packFields.get("coverUrl") or "").strip()
+        name = str(item.get("name") or self._url)
+        fileSize = int(item.get("fileSize") or 0)
+        files = item.get("files") if isinstance(item.get("files"), list) else []
+        self._files = [f for f in files if isinstance(f, dict)]
+        self._duration = int(packFields.get("duration") or 0)
+        startTime = int(packFields.get("startTime") or 0)
+        endTime = int(packFields.get("endTime") or 0)
+        self._hasPreview = bool(packFields.get("hasPreview"))
+
+        newExt = _fileExtKey(name)
+        if coverUrl != self._coverUrl:
+            self._coverUrl = coverUrl
+            self._iconExt = newExt
+            if coverUrl:
+                self.iconLabel.setBorderRadius(3, 3, 3, 3)
+                self._loadCover(coverUrl, self._applyCoverPixmap)
+            else:
+                self.iconLabel.setBorderRadius(0, 0, 0, 0)
+                self.iconLabel.setImage(_fileIconPixmap(name))
+                self.iconLabel.setFixedSize(16, 16)
+        elif not coverUrl and newExt != self._iconExt:
+            self._iconExt = newExt
+            self.iconLabel.setImage(_fileIconPixmap(name))
+            self.iconLabel.setFixedSize(16, 16)
+
+        if not self.nameEdit.isVisible() and self.nameLabel.text() != name:
+            self.nameLabel.setText(name)
+            self.nameEdit.setText(name)
+
+        sizeText = self._formatSizeText(fileSize, self._files)
+        if self.sizeLabel.text() != sizeText:
+            self.sizeLabel.setText(sizeText)
+
+        controls = packFields.get("controls") if isinstance(packFields.get("controls"), list) else []
+        for control in controls:
+            if not isinstance(control, dict) or not control.get("id"):
+                continue
+            cid = str(control.get("id") or "")
+            btn = self._controlButtons.get(cid)
+            if btn is not None:
+                self._updateTrackButton(btn, control)
+
+        if self._rangeSlider is not None and self._trimButton is not None and self._duration > 0:
+            isTrimmed = startTime > 0 or (0 < endTime < self._duration)
+            if getattr(self._rangeSlider, "_dragging", None) is None:
+                self._rangeSlider.setRange(0, self._duration)
+                self._rangeSlider.setValues(startTime, endTime if 0 < endTime <= self._duration else self._duration)
+            if isTrimmed and not self._trimButton.isChecked():
+                with QSignalBlocker(self._trimButton):
+                    self._trimButton.setChecked(True)
+                self._rangeSlider.setVisible(True)
+                self.setFixedHeight(self.EXPANDED_HEIGHT)
+                self.layout().setContentsMargins(10, 2, 10, 54)
+                self._rangeSlider.setGeometry(10, 37, max(0, self.width() - 20), 50)
+                self._ensurePreviewLoaded()
+                w = self
+                while w := w.parentWidget():
+                    w.updateGeometry()
+        return True
+
+    def _updateTrackButton(self, btn: QWidget, control: dict[str, Any]) -> None:
+        cid = str(control.get("id") or "")
+        title = str(control.get("title") or cid)
+        isToggle = bool(control.get("isToggle"))
+        isMultiple = bool(control.get("isMultiple"))
+        isOptional = bool(control.get("isOptional"))
+        options = [o for o in (control.get("options") or []) if isinstance(o, dict)]
+
+        if isToggle and isinstance(btn, TrackButton):
+            isOn = bool(str(control.get("value") or "").strip())
+            with QSignalBlocker(btn):
+                btn.setChecked(isOn)
+            btn.setToolTip(f"{title}: " + (self.tr("开启") if isOn else self.tr("关闭")))
+            btn.setEnabled(not (isOn and not isOptional))
+            return
+
+        if isMultiple and isinstance(btn, _MultiSelectTrackButton):
+            pairs = [(str(o.get("key") or ""), _formatOptionLabel(o)) for o in options]
+            selected = set(_controlSelectedValues(control))
+            with QSignalBlocker(btn):
+                btn.setMultiOptions(pairs, selected, isOptional=isOptional)
+            if selected:
+                labels = [lbl for k, lbl in pairs if k in selected]
+                btn.setToolTip(f"{title}: {', '.join(labels[:3])}" + ("..." if len(labels) > 3 else ""))
+            else:
+                btn.setToolTip(f"{title}: " + self.tr("未选"))
+            return
+
+        if isinstance(btn, MenuTrackButton):
+            pairs = [(str(o.get("key") or ""), _formatOptionLabel(o)) for o in options]
+            currentValue = str(control.get("value") or "").strip()
+            with QSignalBlocker(btn):
+                btn.setChecked(bool(currentValue))
+                btn.setOptions(pairs, selected=currentValue or None)
+                if not pairs:
+                    btn.setToolTip(f"{title}: --")
+                    btn.setTrackEnabled(False)
+                else:
+                    btn.setTrackEnabled(True)
+                    btn.setChecked(bool(currentValue))
+                    matched = next((lbl for k, lbl in pairs if k == currentValue), "")
+                    btn.setToolTip(f"{title}: {matched}" if matched else f"{title}: " + self.tr("不下载"))
+
     def _onToggleTrackClicked(self, btn: TrackButton, controlId: str) -> None:
         nextState = not btn.isChecked()
         btn.setChecked(nextState)
@@ -667,10 +832,10 @@ class NasDraftController(QObject):
     ) -> None:
         super().__init__(dialog)
         self._pack = pack
-        self._cluster = getattr(pack, "cluster", None)
+        self._cluster = pack.cluster
         self._selectedServerId: str = ""
         self._config = pack.config
-        self._runner = pack.services.coroutineRunner if getattr(pack, "services", None) is not None else None
+        self._runner = pack.services.coroutineRunner if pack.services is not None else None
         self._dialog = dialog
         self._openNasSettings = openNasSettings
         self._mode = "pc"
@@ -711,23 +876,32 @@ class NasDraftController(QObject):
 
     @property
     def _client(self):
-        if self._cluster is not None:
-            if self._selectedServerId:
-                c = self._cluster.clientById(self._selectedServerId)
-                if c is not None:
-                    return c
-            return self._cluster.activeClient
-        return self._pack.client
+        if self._selectedServerId:
+            c = self._cluster.clientById(self._selectedServerId)
+            if c is not None:
+                return c
+        return self._cluster.activeClient
 
     def _isMultiServer(self) -> bool:
-        return bool(self._cluster is not None and getattr(self._cluster, "isMultiServer", False))
+        return self._cluster.isMultiServer
 
     def _currentLastFolder(self) -> str:
         return (
-            str(getattr(self._client, "lastFolder", "") or "").strip()
+            self._client.lastFolder
             or str(self._config.lastNasFolder.value or "").strip()
-            or str(getattr(self._client, "defaultRoot", "") or "").strip()
+            or self._client.defaultRoot
         )
+
+    def _notify(
+        self,
+        kind: str,
+        title: str,
+        content: str = "",
+        *,
+        duration: int = 4000,
+        parent: QWidget | None = None,
+    ) -> None:
+        showInfoBar(parent or self._dialog._dialogParent(), kind, title, content, duration=duration)
 
     def _initUI(self) -> None:
         self.targetSwitch = SegmentedWidget(self._dialog)
@@ -755,13 +929,9 @@ class NasDraftController(QObject):
         self.serverCombo.currentIndexChanged.connect(self._onServerComboChanged)
         self._dialog.urlEdit.textChanged.connect(self._onUrlTextChanged)
 
-        if self._cluster is not None:
-            self._cluster.serversChanged.connect(self._refreshServerCombo)
-            self._cluster.connectionChanged.connect(self._onClusterConnectionChanged)
-            self._cluster.draftChanged.connect(self._onClusterDraftChanged)
-        else:
-            self._pack.client.connectionChanged.connect(self._onConnectionChanged)
-            self._pack.client.draftChanged.connect(self._onDraftChanged)
+        self._cluster.serversChanged.connect(self._refreshServerCombo)
+        self._cluster.connectionChanged.connect(self._onClusterConnectionChanged)
+        self._cluster.draftChanged.connect(self._onClusterDraftChanged)
 
         # Rewire DraftCardGroup.refreshRequested
         try:
@@ -808,43 +978,21 @@ class NasDraftController(QObject):
 
     def _resolvePreferredTarget(self) -> tuple[str, str]:
         """Return (mode: 'pc'|'nas', serverId)."""
-        if self._cluster is not None:
-            resolver = getattr(self._config, "resolveDefaultTarget", None)
-            resolved = resolver(self._cluster.profiles) if callable(resolver) else str(self._config.defaultTarget.value or "pc")
-            if resolved == "pc":
-                return "pc", self._selectedServerId or self._cluster.activeServerId
-            if self._cluster.clientById(resolved) is not None:
-                return "nas", resolved
-            return "nas", self._cluster.activeServerId
-        preferred = str(self._config.defaultTarget.value or "pc")
-        return ("nas" if preferred == "nas" else "pc"), ""
+        resolved = self._config.resolveDefaultTarget(self._cluster.profiles)
+        if resolved == "pc":
+            return "pc", self._selectedServerId or self._cluster.activeServerId
+        if self._cluster.clientById(resolved) is not None:
+            return "nas", resolved
+        return "nas", self._cluster.activeServerId
 
     def _refreshServerCombo(self) -> None:
-        if self._cluster is None:
-            self.serverCombo.hide()
-            return
-        profiles = list(self._cluster.profiles)
-        with QSignalBlocker(self.serverCombo):
-            self.serverCombo.clear()
-            for prof in profiles:
-                client = self._cluster.clientById(prof.id)
-                self.serverCombo.addItem(
-                    prof.displayName,
-                    icon=serverStatusDotIcon(client),
-                    userData=prof.id,
-                )
-            targetId = self._selectedServerId or self._cluster.activeServerId
-            idx = self.serverCombo.findData(targetId)
-            if idx < 0 and self.serverCombo.count() > 0:
-                idx = 0
-                targetId = str(self.serverCombo.itemData(0) or "")
-            if idx >= 0:
-                self.serverCombo.setCurrentIndex(idx)
-            self._selectedServerId = targetId
+        self._selectedServerId = populateServerCombo(
+            self.serverCombo, self._cluster, self._selectedServerId or self._cluster.activeServerId
+        )
         self.serverCombo.setVisible(self._mode == "nas" and self._isMultiServer())
 
     def _onServerComboChanged(self, index: int) -> None:
-        if index < 0 or self._cluster is None:
+        if index < 0:
             return
         serverId = str(self.serverCombo.itemData(index) or "")
         if not serverId or serverId == self._selectedServerId:
@@ -859,7 +1007,7 @@ class NasDraftController(QObject):
         self._applyNasOptionsEnabled(self._client.isConnected)
         if self._client.isConnected:
             self._ensureRootsLoaded()
-            draftState = getattr(self._client, "draftState", {}) or {}
+            draftState = self._client.draftState
             self._syncNasOptionWidgets(draftState)
             lastFolder = self._currentLastFolder()
             if lastFolder:
@@ -896,7 +1044,7 @@ class NasDraftController(QObject):
             self._setMode(mode)
         elif self._mode == "nas" and self._client.isConnected:
             self._refreshServerCombo()
-            self._syncNasOptionWidgets(getattr(self._client, "draftState", {}) or {})
+            self._syncNasOptionWidgets(self._client.draftState)
             self._nasParseTimer.start(50)
 
     def _onModeChanged(self, routeKey: str) -> None:
@@ -923,7 +1071,7 @@ class NasDraftController(QObject):
 
             if self._client.isConnected:
                 self._ensureRootsLoaded()
-                draftState = getattr(self._client, "draftState", {}) or {}
+                draftState = self._client.draftState
                 self._syncNasOptionWidgets(draftState)
                 lastFolder = self._currentLastFolder()
                 if lastFolder:
@@ -985,10 +1133,10 @@ class NasDraftController(QObject):
     def _ensureRootsLoaded(self) -> None:
         if not self._client.isConnected:
             return
-        if not (getattr(self._client, "roots", None) or []):
+        if not self._client.roots:
             self._client.runAsync(
                 self._client.fetchRoots(),
-                done=lambda _: self._mode == "nas" and self._syncNasOptionWidgets(getattr(self._client, "draftState", {}) or {}),
+                done=lambda _: self._mode == "nas" and self._syncNasOptionWidgets(self._client.draftState),
                 owner=self,
             )
 
@@ -1026,16 +1174,14 @@ class NasDraftController(QObject):
     def _renderNasDisconnected(self) -> None:
         self._clearDraftGroup()
         if self._picker is not None:
-            lastNas = str(getattr(self._client, "lastFolder", "") or "").strip() or str(self._config.lastNasFolder.value or "").strip()
+            lastNas = self._client.lastFolder or str(self._config.lastNasFolder.value or "").strip()
             self._picker.lineEdit.setPlaceholderText(self.tr("未连接 NAS"))
             with QSignalBlocker(self._picker.lineEdit):
                 self._picker.setPath(lastNas)
 
-        hasCreds = bool(getattr(self._client, "hasCredentials", False))
-        statusText = str(getattr(self._client, "statusText", "") or "")
         row = _NasDisconnectedRow(
-            statusText=statusText,
-            canReconnect=hasCreds,
+            statusText=self._client.statusText,
+            canReconnect=self._client.hasCredentials,
             parent=self._dialog.draftGroup.scrollWidget,
         )
         row.openSettingsRequested.connect(self._onOpenNasSettings)
@@ -1061,7 +1207,7 @@ class NasDraftController(QObject):
         self._dialog.progressBar.setVisible(isBusy)
         self._syncNasOptionWidgets(draftState)
 
-        self._clearDraftGroup()
+        renderEntries: list[tuple[str, str, dict[str, Any]]] = []
         successCount = 0
         failCount = 0
         totalSize = 0
@@ -1073,25 +1219,61 @@ class NasDraftController(QObject):
             if not url or item.get("isParsing"):
                 # Match PC behavior: do not insert placeholder cards while parsing; progressBar indicates busy
                 continue
-            error = item.get("error")
-            if error:
+            if item.get("error"):
                 failCount += 1
-                errMsg = _formatRemoteError(error)
-                card = FailedDraftCard(url, errMsg, self._dialog.draftGroup.scrollWidget)
+                renderEntries.append((url, "failed", item))
+            else:
+                successCount += 1
+                fs = int(item.get("fileSize") or 0)
+                if fs > 0:
+                    totalSize += fs
+                renderEntries.append((url, "nas", item))
+
+        group = self._dialog.draftGroup
+        existingKeys = list(group._cardByUrl.keys())
+        newKeys = [u for u, _, _ in renderEntries]
+        canReconcile = existingKeys == newKeys and len(newKeys) == len(set(newKeys))
+        if canReconcile:
+            for url, kind, item in renderEntries:
+                card = group._cardByUrl.get(url)
+                if kind == "nas":
+                    if not (isinstance(card, NasDraftCard) and card.canUpdateInPlace(item)):
+                        canReconcile = False
+                        break
+                else:
+                    if not isinstance(card, FailedDraftCard):
+                        canReconcile = False
+                        break
+
+        if canReconcile:
+            for url, kind, item in renderEntries:
+                card = group._cardByUrl[url]
+                if kind == "nas":
+                    assert isinstance(card, NasDraftCard)
+                    card.updateItem(item)
+                else:
+                    assert isinstance(card, FailedDraftCard)
+                    errMsg = _formatRemoteError(item.get("error"))
+                    if card.reasonLabel.text() != errMsg:
+                        card.reasonLabel.setText(errMsg)
+            group.updateStats(successCount, failCount, totalSize)
+            return
+
+        self._clearDraftGroup()
+        for url, kind, item in renderEntries:
+            if kind == "failed":
+                errMsg = _formatRemoteError(item.get("error"))
+                card = FailedDraftCard(url, errMsg, group.scrollWidget)
                 card.refreshRequested.connect(lambda u=url: self._onRetryUrl(u))
-                self._dialog.draftGroup.addCard(url, card)
+                group.addCard(url, card)
                 continue
 
-            successCount += 1
-            fs = int(item.get("fileSize") or 0)
-            if fs > 0:
-                totalSize += fs
             card = NasDraftCard(
                 item,
                 self._loadCover,
                 loadPreview=self._loadPreview,
                 dialogParent=self._dialog._dialogParent,
-                parent=self._dialog.draftGroup.scrollWidget,
+                parent=group.scrollWidget,
             )
             card.renameRequested.connect(self._onRenameRequested)
             card.controlChanged.connect(self._onControlChanged)
@@ -1099,9 +1281,9 @@ class NasDraftController(QObject):
             card.selectionChanged.connect(self._onSelectionChanged)
             card.playlistProbeRequested.connect(self._onPlaylistProbeRequested)
             card.retryRequested.connect(self._onRetryUrl)
-            self._dialog.draftGroup.addCard(url, card)
+            group.addCard(url, card)
 
-        self._dialog.draftGroup.updateStats(successCount, failCount, totalSize)
+        group.updateStats(successCount, failCount, totalSize)
 
     # ── Native option card handlers (PC passthrough vs NAS remote) ──
 
@@ -1115,7 +1297,7 @@ class NasDraftController(QObject):
         initial = (
             (self._picker.path() if self._picker is not None else "")
             or str(self._config.lastNasFolder.value or "").strip()
-            or getattr(self._client, "defaultRoot", "")
+            or self._client.defaultRoot
         )
         dialog = NasFolderDialog(self._client, self._runner, initialPath=initial, parent=self._dialog._dialogParent())
         if dialog.exec():
@@ -1131,7 +1313,7 @@ class NasDraftController(QObject):
             return
         if not self._client.isConnected or self._picker is None:
             return
-        roots = getattr(self._client, "roots", None) or []
+        roots = self._client.roots
         menu = RoundMenu(parent=self._picker)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         menu.setItemHeight(MENU_ROW_HEIGHT)
@@ -1176,18 +1358,11 @@ class NasDraftController(QObject):
         if self._picker is not None:
             with QSignalBlocker(self._picker.lineEdit):
                 self._picker.setPath(folder)
-        if self._cluster is not None:
-            self._cluster.updateServer(self._client.profileId, lastFolder=folder)
+        self._cluster.updateServer(self._client.profileId, lastFolder=folder)
         cfg.set(self._config.lastNasFolder, folder)
         self._client.runAsync(
             self._client.setDraftOutputFolder(folder),
-            failed=lambda err: InfoBar.error(
-                self.tr("设置 NAS 目录失败"),
-                str(err),
-                duration=4000,
-                position=InfoBarPosition.BOTTOM_RIGHT,
-                parent=self._dialog._dialogParent(),
-            ),
+            failed=lambda err: self._notify("error", self.tr("设置 NAS 目录失败"), str(err)),
             owner=self,
         )
 
@@ -1198,18 +1373,9 @@ class NasDraftController(QObject):
     def _commitNasSubworkerCount(self) -> None:
         if self._mode != "nas" or not self._client.isConnected or self._slider is None:
             return
-        count = int(self._slider.value())
-        setter = getattr(self._client, "setDraftSubworkerCount", None)
-        coro = setter(count) if callable(setter) else self._client.rpc("setDraftSubworkerCount", count, "remote")
         self._client.runAsync(
-            coro,
-            failed=lambda err: InfoBar.error(
-                self.tr("设置预分配线程数失败"),
-                str(err),
-                duration=4000,
-                position=InfoBarPosition.BOTTOM_RIGHT,
-                parent=self._dialog._dialogParent(),
-            ),
+            self._client.setDraftSubworkerCount(int(self._slider.value())),
+            failed=lambda err: self._notify("error", self.tr("设置预分配线程数失败"), str(err)),
             owner=self,
         )
 
@@ -1238,7 +1404,7 @@ class NasDraftController(QObject):
     def _retryAllUrls(self) -> None:
         if not self._client.isConnected:
             return
-        draftState = getattr(self._client, "draftState", {}) or {}
+        draftState = self._client.draftState
         items = draftState.get("items") if isinstance(draftState, dict) else []
         hasFailed = any(isinstance(it, dict) and it.get("error") for it in (items or []))
         if hasFailed and self._dialog._urls() == self._lastSentUrls:
@@ -1282,13 +1448,7 @@ class NasDraftController(QObject):
 
     def _onNasParseFailed(self, error: Exception) -> None:
         self._dialog.progressBar.hide()
-        InfoBar.error(
-            self.tr("NAS 解析失败"),
-            _formatRemoteError(error),
-            duration=4000,
-            position=InfoBarPosition.BOTTOM_RIGHT,
-            parent=self._dialog._dialogParent(),
-        )
+        self._notify("error", self.tr("NAS 解析失败"), _formatRemoteError(error))
 
     def _loadCover(self, mediaUrl: str, callback: Callable[[QPixmap], None]) -> None:
         cached = self._coverCache.get(mediaUrl)
@@ -1324,10 +1484,6 @@ class NasDraftController(QObject):
         )
 
     def _loadPreview(self, url: str, callback: Callable[[dict[str, Any]], None]) -> None:
-        previewFn = getattr(self._client, "draftPreview", None)
-        if not callable(previewFn):
-            return
-
         def onLoaded(data: Any) -> None:
             if isinstance(data, dict):
                 try:
@@ -1335,7 +1491,7 @@ class NasDraftController(QObject):
                 except RuntimeError:
                     pass
 
-        self._client.runAsync(previewFn(url), done=onLoaded, owner=self)
+        self._client.runAsync(self._client.draftPreview(url), done=onLoaded, owner=self)
 
     def _onRenameRequested(self, url: str, newName: str) -> None:
         self._client.runAsync(self._client.setDraft(url, "setName", newName), owner=self)
@@ -1355,11 +1511,11 @@ class NasDraftController(QObject):
 
     def _onClusterConnectionChanged(self, serverId: str, connected: bool, status: str) -> None:
         self._refreshServerCombo()
-        if serverId == getattr(self._client, "profileId", ""):
+        if serverId == self._client.profileId:
             self._onConnectionChanged(connected, status)
 
     def _onClusterDraftChanged(self, serverId: str, draftState: dict[str, Any]) -> None:
-        if serverId == getattr(self._client, "profileId", ""):
+        if serverId == self._client.profileId:
             self._onDraftChanged(draftState)
 
     def _onConnectionChanged(self, connected: bool, _status: str) -> None:
@@ -1368,12 +1524,12 @@ class NasDraftController(QObject):
         self._applyNasOptionsEnabled(connected)
         if connected:
             self._ensureRootsLoaded()
-            self._syncNasOptionWidgets(getattr(self._client, "draftState", {}) or {})
+            self._syncNasOptionWidgets(self._client.draftState)
             if self._dialog._urls():
                 self._lastSentUrls = []
                 self._sendUrlsToNas()
             else:
-                self._renderNasDraft(getattr(self._client, "draftState", {}) or {})
+                self._renderNasDraft(self._client.draftState)
         else:
             self._renderNasDisconnected()
 
@@ -1394,25 +1550,13 @@ class NasDraftController(QObject):
         if self._confirming:
             return
         if not self._client.isConnected:
-            InfoBar.warning(
-                self.tr("未连接到 NAS"),
-                self.tr("请先前往 NAS 设置完成连接"),
-                duration=3000,
-                position=InfoBarPosition.BOTTOM_RIGHT,
-                parent=self._dialog._dialogParent(),
-            )
+            self._notify("warning", self.tr("未连接到 NAS"), self.tr("请先前往 NAS 设置完成连接"), duration=3000)
             return
 
-        draftState = getattr(self._client, "draftState", {}) or {}
+        draftState = self._client.draftState
         items = draftState.get("items") if isinstance(draftState, dict) else []
         if any(isinstance(it, dict) and it.get("isParsing") for it in (items or [])):
-            InfoBar.info(
-                self.tr("正在解析链接"),
-                self.tr("请等待飞牛 NAS 解析完成后再点击下载"),
-                duration=2500,
-                position=InfoBarPosition.BOTTOM_RIGHT,
-                parent=self._dialog._dialogParent(),
-            )
+            self._notify("info", self.tr("正在解析链接"), self.tr("请等待飞牛 NAS 解析完成后再点击下载"), duration=2500)
             return
 
         readyItems = [
@@ -1423,12 +1567,11 @@ class NasDraftController(QObject):
             if self._dialog._urls():
                 self._lastSentUrls = []
                 self._sendUrlsToNas()
-            InfoBar.warning(
+            self._notify(
+                "warning",
                 self.tr("暂无可提交的 NAS 任务"),
                 self.tr("请等待解析完成或检查链接是否有效"),
                 duration=3000,
-                position=InfoBarPosition.BOTTOM_RIGHT,
-                parent=self._dialog._dialogParent(),
             )
             return
 
@@ -1446,34 +1589,27 @@ class NasDraftController(QObject):
         self._dialog.downloadButton.setEnabled(True)
         if isinstance(remaining, list) and remaining:
             self._dialog.urlEdit.setPlainText("\n".join(str(u) for u in remaining))
-            InfoBar.warning(
+            self._notify(
+                "warning",
                 self.tr("部分任务未能提交到 NAS"),
                 self.tr("仍有 {0} 个链接未完成提交，请检查保存目录权限或解析错误").format(len(remaining)),
                 duration=5000,
-                position=InfoBarPosition.BOTTOM_RIGHT,
-                parent=self._dialog._dialogParent(),
             )
             return
         self._lastSentUrls = []
         self._closeDialogCleanly(QDialog.DialogCode.Accepted)
-        InfoBar.success(
+        self._notify(
+            "success",
             self.tr("已提交至飞牛 NAS"),
             self.tr("可在下载任务列表中实时查看 NAS 下载进度"),
             duration=3000,
-            position=InfoBarPosition.BOTTOM_RIGHT,
             parent=self._dialog.window(),
         )
 
     def _onConfirmFailed(self, error: Exception) -> None:
         self._confirming = False
         self._dialog.downloadButton.setEnabled(True)
-        InfoBar.error(
-            self.tr("提交 NAS 任务失败"),
-            str(error),
-            duration=5000,
-            position=InfoBarPosition.BOTTOM_RIGHT,
-            parent=self._dialog._dialogParent(),
-        )
+        self._notify("error", self.tr("提交 NAS 任务失败"), str(error), duration=5000)
 
     def _wrappedDone(self, code: int, autoStart: bool = True) -> None:
         if self._mode != "nas":

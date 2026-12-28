@@ -33,7 +33,7 @@ from uuid import uuid4
 from loguru import logger
 from PySide6.QtCore import QObject, Signal
 
-from .config import ServerProfile
+from .config import Endpoint, ServerProfile
 from .task import NAS_TASK_PREFIX, NasTask, makeNasTaskId
 
 if TYPE_CHECKING:
@@ -56,7 +56,7 @@ def _appVersion() -> str:
         from app.config.constants import VERSION
         return str(VERSION)
     except Exception:
-        return "4.7.1"
+        return "4.7.3"
 
 
 def _unwrapEnvelope(payload: Any) -> Any:
@@ -72,114 +72,7 @@ def _unwrapEnvelope(payload: Any) -> Any:
     return payload
 
 
-# ── Endpoint parsing & pure-stdlib TLS / RFC 1928 SOCKS5 transport ──
-
-
-@dataclass(frozen=True)
-class Endpoint:
-    """Normalized HTTP/WS endpoint supporting http/https, IPv4/IPv6, custom ports, and basePath."""
-
-    scheme: str
-    host: str
-    port: int
-    basePath: str = ""
-
-    @classmethod
-    def parse(cls, raw: str, *, defaultPort: int = 14371) -> Endpoint:
-        cleaned = str(raw or "").strip()
-        if not cleaned:
-            return cls(scheme="http", host="", port=int(defaultPort), basePath="")
-
-        hasScheme = "://" in cleaned
-        toParse = cleaned if hasScheme else f"http://{cleaned}"
-        parsed = urllib.parse.urlsplit(toParse)
-
-        scheme = (parsed.scheme or "http").lower()
-        if scheme == "wss":
-            scheme = "https"
-        elif scheme == "ws" or scheme not in {"http", "https"}:
-            scheme = "http"
-
-        host = (parsed.hostname or "").strip()
-        if parsed.port is not None:
-            port = int(parsed.port)
-        elif hasScheme:
-            port = 443 if scheme == "https" else 80
-        else:
-            port = int(defaultPort)
-
-        path = (parsed.path or "").strip()
-        if path in {"", "/"}:
-            basePath = ""
-        else:
-            basePath = "/" + path.strip("/")
-
-        return cls(scheme=scheme, host=host, port=port, basePath=basePath)
-
-    @classmethod
-    def fromHostPort(cls, host: str, port: int = 14371) -> Endpoint:
-        cleaned = str(host or "").strip()
-        if "://" in cleaned:
-            return cls.parse(cleaned, defaultPort=port)
-        if not cleaned:
-            return cls(scheme="http", host="", port=int(port or 14371), basePath="")
-        bare = cleaned.strip("[]")
-        return cls(scheme="http", host=bare, port=int(port or 14371), basePath="")
-
-    @property
-    def isValid(self) -> bool:
-        return bool(self.host) and 1 <= self.port <= 65535
-
-    @property
-    def isTls(self) -> bool:
-        return self.scheme == "https"
-
-    @property
-    def wsScheme(self) -> str:
-        return "wss" if self.isTls else "ws"
-
-    @property
-    def isIpv6(self) -> bool:
-        return ":" in self.host
-
-    @property
-    def hostLiteral(self) -> str:
-        return f"[{self.host}]" if self.isIpv6 else self.host
-
-    @property
-    def isDefaultPort(self) -> bool:
-        return (self.isTls and self.port == 443) or (not self.isTls and self.port == 80)
-
-    @property
-    def hostHeader(self) -> str:
-        return self.hostLiteral if self.isDefaultPort else f"{self.hostLiteral}:{self.port}"
-
-    @property
-    def baseUrl(self) -> str:
-        if not self.host:
-            return ""
-        return f"{self.scheme}://{self.hostHeader}{self.basePath}"
-
-    @property
-    def isPrivateHost(self) -> bool:
-        if not self.host:
-            return False
-        try:
-            addr = ipaddress.ip_address(self.host)
-            return bool(addr.is_private or addr.is_loopback or addr.is_link_local)
-        except ValueError:
-            lower = self.host.lower()
-            return lower == "localhost" or lower.endswith((".local", ".lan", ".ts.net"))
-
-    def httpPath(self, relPath: str) -> str:
-        rel = "/" + str(relPath or "").lstrip("/")
-        return f"{self.basePath}{rel}" if self.basePath else rel
-
-    def httpUrl(self, relPath: str) -> str:
-        if not self.host:
-            return ""
-        rel = "/" + str(relPath or "").lstrip("/")
-        return f"{self.baseUrl}{rel}"
+# -- Pure-stdlib TLS / RFC 1928 SOCKS5 transport --
 
 
 def _buildSslContext(allowInsecureTls: bool) -> ssl.SSLContext:
@@ -402,8 +295,30 @@ async def _httpRequestAsync(
 # ── Multi-network discovery (LAN / Tailscale / EasyTier) ──
 
 
+def _defaultRouteIpv4() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+    except OSError:
+        return ""
+
+
+def _defaultRouteSubnet() -> ipaddress.IPv4Network | None:
+    rawIp = _defaultRouteIpv4()
+    if not rawIp:
+        return None
+    try:
+        addr = ipaddress.IPv4Address(rawIp)
+    except ValueError:
+        return None
+    if addr.is_loopback or addr.is_link_local:
+        return None
+    return ipaddress.IPv4Network(f"{addr}/24", strict=False)
+
+
 def _localSubnetCandidates(priorityHost: str = "") -> list[str]:
-    """Collect candidate IPv4 hosts in local /24 subnets, prioritizing configured host."""
+    """Collect candidate IPv4 hosts in local /24 subnets, prioritizing default-route subnet first."""
     candidates: list[str] = []
     seen: set[str] = set()
 
@@ -417,12 +332,9 @@ def _localSubnetCandidates(priorityHost: str = "") -> list[str]:
         addIp(priorityHost)
 
     localIps: list[str] = []
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("8.8.8.8", 80))
-            localIps.append(s.getsockname()[0])
-    except OSError:
-        pass
+    defaultIp = _defaultRouteIpv4()
+    if defaultIp:
+        localIps.append(defaultIp)
 
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
@@ -686,9 +598,25 @@ async def discoverServers(
         for p in ports:
             addSpec(priorityHost.strip(), p, "LAN", {}, priorityTimeout)
 
-    # 2. Live ARP neighbors (known active LAN hosts)
+    # 2. Live ARP neighbors (default-route subnet first, then secondary interfaces)
     if isinstance(arpHosts, list):
-        for host in arpHosts:
+        defaultNet = _defaultRouteSubnet()
+        if defaultNet is not None:
+            primaryArp: list[str] = []
+            secondaryArp: list[str] = []
+            for host in arpHosts:
+                try:
+                    inDefault = ipaddress.IPv4Address(host) in defaultNet
+                except ValueError:
+                    inDefault = False
+                if inDefault:
+                    primaryArp.append(host)
+                else:
+                    secondaryArp.append(host)
+            orderedArp = primaryArp + secondaryArp
+        else:
+            orderedArp = arpHosts
+        for host in orderedArp:
             for p in ports:
                 addSpec(host, p, "LAN", {}, priorityTimeout)
 
@@ -699,7 +627,7 @@ async def discoverServers(
                 for p in ports:
                     addSpec(host, p, net, extra, overlayTimeout)
 
-    # 4. Blind LAN /24 sweep with ultra-fast 0.45s timeout
+    # 4. Blind LAN /24 sweep with ultra-fast 0.45s timeout (default-route subnet first)
     for host in lanHosts:
         for p in ports:
             addSpec(host, p, "LAN", {}, lanBlindTimeout)
@@ -707,7 +635,7 @@ async def discoverServers(
     if not probeSpecs:
         return []
 
-    sem = asyncio.Semaphore(1024)
+    sem = asyncio.Semaphore(128)
 
     async def scanOne(
         host: str, port: int, net: str, extra: dict[str, Any], probeTimeout: float
@@ -1045,8 +973,23 @@ def _winVendorRegistryPaths() -> list[tuple[str, str]]:
     return found
 
 
+_LOCAL_PLAYERS_CACHE_TTL = 60.0
+_localPlayersCache: dict[str, tuple[float, list[dict[str, str]]]] = {}
+
+
+def invalidateLocalPlayersCache() -> None:
+    """Clear cached local media player detection results."""
+    _localPlayersCache.clear()
+
+
 def detectLocalPlayers(customPath: str = "") -> list[dict[str, str]]:
     """Detect installed local media players (PotPlayer/VLC/mpv/MPC-BE/MPC-HC/IINA) using stdlib only."""
+    cacheKey = str(customPath or "").strip().strip('"')
+    now = time.monotonic()
+    cached = _localPlayersCache.get(cacheKey)
+    if cached is not None and (now - cached[0]) < _LOCAL_PLAYERS_CACHE_TTL:
+        return [dict(item) for item in cached[1]]
+
     results: list[dict[str, str]] = []
     seenPaths: set[str] = set()
     seenNames: set[str] = set()
@@ -1129,6 +1072,7 @@ def detectLocalPlayers(customPath: str = "") -> list[dict[str, str]]:
             if hit := shutil.which(exe):
                 _add(name, hit)
 
+    _localPlayersCache[cacheKey] = (now, [dict(item) for item in results])
     return results
 
 
@@ -1788,50 +1732,51 @@ class NasClient(QObject):
             except asyncio.CancelledError:
                 break
 
+    async def _pullDiscoverMetadata(self) -> None:
+        ep = self.endpoint
+        status, body = await _httpRequestAsync(
+            ep,
+            "GET",
+            "/discover",
+            headers={"Accept": "application/json"},
+            timeout=4.0,
+            allowInsecureTls=self.allowInsecureTls,
+            socks5Proxy=self.socks5Proxy,
+            maxBytes=65536,
+        )
+        if status == 200 and body:
+            disc = _unwrapEnvelope(json.loads(body.decode("utf-8", errors="ignore")))
+            if isinstance(disc, dict):
+                changed = False
+                rawPlat = str(disc.get("platform") or "").strip().lower()
+                if rawPlat in {"fnos", "docker"} and rawPlat != self._remotePlatform:
+                    self._remotePlatform = rawPlat
+                    if self._profile is not None:
+                        self._profile.platform = rawPlat
+                        changed = True
+                sid = str(disc.get("serverId") or "").strip()
+                if sid and sid != self._remoteServerId:
+                    self._remoteServerId = sid
+                    if self._profile is not None:
+                        self._profile.serverId = sid
+                        changed = True
+                if changed:
+                    self._notifyProfileUpdated()
+
     async def _safeInitialPull(self) -> None:
-        try:
-            ep = self.endpoint
-            status, body = await _httpRequestAsync(
-                ep,
-                "GET",
-                "/discover",
-                headers={"Accept": "application/json"},
-                timeout=4.0,
-                allowInsecureTls=self.allowInsecureTls,
-                socks5Proxy=self.socks5Proxy,
-                maxBytes=65536,
-            )
-            if status == 200 and body:
-                disc = _unwrapEnvelope(json.loads(body.decode("utf-8", errors="ignore")))
-                if isinstance(disc, dict):
-                    changed = False
-                    rawPlat = str(disc.get("platform") or "").strip().lower()
-                    if rawPlat in {"fnos", "docker"} and rawPlat != self._remotePlatform:
-                        self._remotePlatform = rawPlat
-                        if self._profile is not None:
-                            self._profile.platform = rawPlat
-                            changed = True
-                    sid = str(disc.get("serverId") or "").strip()
-                    if sid and sid != self._remoteServerId:
-                        self._remoteServerId = sid
-                        if self._profile is not None:
-                            self._profile.serverId = sid
-                            changed = True
-                    if changed:
-                        self._notifyProfileUpdated()
-        except Exception as exc:
-            logger.debug("fnOS initial /discover probe failed: {}", repr(exc))
-        try:
-            await self.fetchRoots()
-        except Exception as exc:
-            logger.debug("fnOS fetchRoots failed: {}", repr(exc))
-        for fn in (self.fetchRemoteSettings, self.fetchPackSettings, self.fetchRuntimes):
-            if not self._isConnected:
-                break
-            try:
-                await fn()
-            except Exception as exc:
-                logger.debug("fnOS initial pull {} failed: {}", fn.__name__, repr(exc))
+        if not self._isConnected:
+            return
+        pulls = (
+            ("discover", self._pullDiscoverMetadata),
+            ("fetchRoots", self.fetchRoots),
+            ("fetchRemoteSettings", self.fetchRemoteSettings),
+            ("fetchPackSettings", self.fetchPackSettings),
+            ("fetchRuntimes", self.fetchRuntimes),
+        )
+        results = await asyncio.gather(*(fn() for _, fn in pulls), return_exceptions=True)
+        for (name, _), res in zip(pulls, results):
+            if isinstance(res, Exception):
+                logger.debug("fnOS initial pull {} failed: {}", name, repr(res))
 
     def _failPendingRpcs(self, error: Exception) -> None:
         for reqId, fut in list(self._pendingRpcs.items()):
@@ -1952,8 +1897,8 @@ class NasClient(QObject):
                 addedNew = True
                 updated.append(task)
             else:
-                task.updateProgress(entry)
-                updated.append(task)
+                if task.updateProgress(entry):
+                    updated.append(task)
 
         if addedNew:
             self._emitSignal(self.tasksChanged)
@@ -2029,24 +1974,10 @@ class NasClient(QObject):
     async def setDraft(self, url: str, op: str, payload: Any = None) -> Any:
         if op == "probe":
             return await self.rpc("probeDraft", url, payload, "remote")
-        if op in {"setTrim", "setTimeRange", "setClip"}:
-            if isinstance(payload, dict):
-                start = int(payload.get("startTime", payload.get("start", 0)) or 0)
-                end = int(payload.get("endTime", payload.get("end", 0)) or 0)
-                extra: list[Any] = [start, end]
-            elif isinstance(payload, (tuple, list)):
-                extra = [int(x or 0) for x in payload[:2]]
-            else:
-                extra = [payload]
-            return await self.rpc("setDraft", "remote", url, "setTrim", *extra)
-        if op == "setControl":
-            if isinstance(payload, dict):
-                extra = [payload["id"], payload.get("value", "")]
-            elif isinstance(payload, (tuple, list)):
-                extra = list(payload)
-            else:
-                extra = [payload]
-        elif isinstance(payload, tuple):
+        if op == "setTrim":
+            start, end = payload
+            return await self.rpc("setDraft", "remote", url, "setTrim", int(start or 0), int(end or 0))
+        if isinstance(payload, tuple):
             extra = list(payload)
         elif payload is None:
             extra = []

@@ -439,7 +439,7 @@ def test_nas_client_discover_live_fnos_vm() -> None:
         assert info is not None, "Live fnOS VM did not respond on /discover"
         assert info.get("host") == {LIVE_FNOS_HOST!r}, info
         assert info.get("port") == {LIVE_FNOS_PORT}, info
-        assert info.get("version") == "4.7.0", info
+        assert info.get("version") == "4.7.3", info
 
     asyncio.run(run())
     """
@@ -1061,3 +1061,266 @@ def test_fnos_pack_market_manifest_and_no_self_updater(tmp_path: Path) -> None:
     res = _run_gd3_subprocess(script)
     assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "MARKET_COMPLIANT_NO_SELF_UPDATER_OK" in res.stdout
+
+
+def test_fnos_pack_perf_optimizations_batch1_and_batch3() -> None:
+    """Verify Batch 1 (P1-P5) and Batch 3 (P6) desktop-pack performance optimizations."""
+    script = f"""
+    import asyncio, inspect, sys, time
+    from pathlib import Path
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    from app.loader import loadManifest
+    from app.models.pack import PackManifest
+    from app.signal import Signal as GdSignal
+    from app.view.cards.draft_cards import FailedDraftCard
+    from app.view.dialogs.task_draft import TaskDraftDialog
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    pack = loadManifest(PackManifest.fromDir(Path({str(PACK_DIR)!r})))
+
+    import fnos_pack.client as client_mod
+    from fnos_pack.client import (
+        detectLocalPlayers,
+        discoverServers,
+        invalidateLocalPlayersCache,
+    )
+    from fnos_pack.draft_panel import NasDraftCard, NasDraftController
+    import fnos_pack.draft_panel as draft_mod
+    from fnos_pack.task import NasTask
+    from fnos_pack.task_card import NasTaskCard
+
+    # 0. Version fallback updated to 4.7.3
+    client_src = Path({str(PACK_DIR / "client.py")!r}).read_text(encoding="utf-8")
+    assert 'return "4.7.3"' in client_src and 'return "4.7.1"' not in client_src
+
+    # P1. detectLocalPlayers 60s TTL cache + invalidation
+    invalidateLocalPlayersCache()
+    orig_vendor = client_mod._winVendorRegistryPaths
+    orig_app_path = client_mod._winAppPathLookup
+    scan_calls = [0]
+    def counting_vendor():
+        scan_calls[0] += 1
+        return []
+    client_mod._winVendorRegistryPaths = counting_vendor
+    client_mod._winAppPathLookup = lambda exe: None
+    try:
+        r1 = detectLocalPlayers("")
+        r2 = detectLocalPlayers("")
+        if sys.platform == "win32":
+            assert scan_calls[0] == 1, f"Expected 1 scan with cache hit, got {{scan_calls[0]}}"
+        r1.append({{"name": "mutated", "path": "x"}})
+        assert len(detectLocalPlayers("")) == len(r2), "Cache must return defensive copy"
+        invalidateLocalPlayersCache()
+        detectLocalPlayers("")
+        if sys.platform == "win32":
+            assert scan_calls[0] == 2, f"Expected rescan after invalidation, got {{scan_calls[0]}}"
+    finally:
+        client_mod._winVendorRegistryPaths = orig_vendor
+        client_mod._winAppPathLookup = orig_app_path
+        invalidateLocalPlayersCache()
+
+    # P2. _applyTaskProgress skips unchanged tasks
+    client = pack.client
+    progress_emissions = []
+    client.taskProgressChanged.connect(lambda tasks: progress_emissions.append(list(tasks)))
+    client._applyTasksSnapshot([{{
+        "id": "p2-1",
+        "name": "file.bin",
+        "url": "https://example.com/file.bin",
+        "status": "running",
+        "fileSize": 1000,
+        "received": 250,
+        "progress": 25.0,
+        "speed": 100.0,
+    }}])
+    # Unchanged progress tick must NOT emit taskProgressChanged
+    client._applyTaskProgress({{"p2-1": {{"id": "p2-1", "progress": 25.0, "speed": 100.0, "received": 250, "fileSize": 1000, "status": "running"}}}})
+    app.processEvents()
+    assert len(progress_emissions) == 0, f"Unchanged tick should not emit, got {{progress_emissions}}"
+    # Changed progress tick MUST emit
+    client._applyTaskProgress({{"p2-1": {{"id": "p2-1", "progress": 50.0, "speed": 120.0, "received": 500, "fileSize": 1000, "status": "running"}}}})
+    app.processEvents()
+    assert len(progress_emissions) == 1 and len(progress_emissions[0]) == 1
+
+    # P3. NasTaskCard._refreshNasBadge caches _lastBadgeKey
+    class FakeTaskService:
+        def checksumProgress(self, tid): return None
+    class FakeFeatureService:
+        def packById(self, pid): return pack if pid == "fnos_pack" else None
+        def taskCardExtra(self, *a, **kw): return None
+    class FakeCategoryService:
+        categoriesChanged = GdSignal()
+        def categories(self): return []
+        def categoryById(self, cid): return None
+        def categoryForTask(self, task): return None
+
+    nas_task = NasTask.fromRemoteDict({{
+        "id": "p3-1",
+        "name": "demo.iso",
+        "url": "https://example.com/demo.iso",
+        "status": "running",
+        "fileSize": 1000,
+        "outputFolder": "/vol1/downloads",
+    }}, nasHost="192.168.1.10", nasHostname="fnos-p3")
+    card = NasTaskCard(nas_task, FakeTaskService(), FakeFeatureService(), FakeCategoryService())
+    tooltip_calls = [0]
+    orig_set_tooltip = card.nasBadge.setToolTip
+    def counting_tooltip(text):
+        tooltip_calls[0] += 1
+        return orig_set_tooltip(text)
+    card.nasBadge.setToolTip = counting_tooltip
+    card._refreshNasBadge()
+    card._refreshNasBadge()
+    assert tooltip_calls[0] == 0, f"Expected 0 redundant setToolTip calls, got {{tooltip_calls[0]}}"
+    nas_task.remotePath = "/vol2/movies/demo.iso"
+    card._refreshNasBadge()
+    assert tooltip_calls[0] == 1, f"Expected 1 setToolTip call after remotePath change, got {{tooltip_calls[0]}}"
+
+    # P4. _safeInitialPull runs all 5 pulls concurrently and tolerates individual failures
+    async def check_p4():
+        active = [0]
+        peak = [0]
+        called = []
+        async def fake_step(name, fail=False):
+            called.append(name)
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+            await asyncio.sleep(0.05)
+            active[0] -= 1
+            if fail:
+                raise RuntimeError(f"boom {{name}}")
+            return {{}}
+        client._isConnected = True
+        orig_methods = (
+            client._pullDiscoverMetadata,
+            client.fetchRoots,
+            client.fetchRemoteSettings,
+            client.fetchPackSettings,
+            client.fetchRuntimes,
+        )
+        client._pullDiscoverMetadata = lambda: fake_step("discover", fail=True)
+        client.fetchRoots = lambda: fake_step("roots")
+        client.fetchRemoteSettings = lambda: fake_step("settings")
+        client.fetchPackSettings = lambda: fake_step("packSettings")
+        client.fetchRuntimes = lambda: fake_step("runtimes")
+        try:
+            await client._safeInitialPull()
+            assert len(called) == 5, called
+            assert peak[0] >= 4, f"Expected concurrent execution (peak>=4), got peak={{peak[0]}}"
+        finally:
+            (
+                client._pullDiscoverMetadata,
+                client.fetchRoots,
+                client.fetchRemoteSettings,
+                client.fetchPackSettings,
+                client.fetchRuntimes,
+            ) = orig_methods
+            client._isConnected = False
+    asyncio.run(check_p4())
+
+    # P5. discoverServers semaphore capped at 128
+    disc_src = inspect.getsource(discoverServers)
+    assert "Semaphore(128)" in disc_src and "Semaphore(1024)" not in disc_src
+
+    # P6. Shared QFileIconProvider cache + in-place draft card reconciliation
+    draft_mod._FILE_ICON_CACHE.clear()
+    draft_mod._FILE_ICON_PROVIDER = None
+    p_mp4_1 = draft_mod._fileIconPixmap("alpha.mp4")
+    provider_ref = draft_mod._FILE_ICON_PROVIDER
+    p_mp4_2 = draft_mod._fileIconPixmap("beta.MP4")
+    assert provider_ref is not None and draft_mod._FILE_ICON_PROVIDER is provider_ref
+    assert p_mp4_1.cacheKey() == p_mp4_2.cacheKey()
+
+    class FakeDraft:
+        parsingBusyChanged = GdSignal()
+        parseSucceeded = GdSignal()
+        parseFailed = GdSignal()
+        itemsChanged = GdSignal()
+        itemsCleared = GdSignal()
+        def items(self): return []
+        def urls(self): return []
+        def taskByUrl(self, u): return None
+        def errorByUrl(self, u): return None
+        def failCount(self): return 0
+        def canConfirm(self): return False
+        def clear(self): pass
+        def parse(self, urls): pass
+        def refreshFailed(self): pass
+        def setBaseOptions(self, opts): pass
+
+    class FakeDraftFeatureService:
+        def fileTypes(self): return []
+        def draftCard(self, *a, **kw): return None
+
+    parent = QWidget()
+    dialog = TaskDraftDialog(FakeDraft(), FakeDraftFeatureService(), FakeCategoryService(), parent=parent)
+    ctrl = NasDraftController(pack, dialog, lambda: None)
+    pack.client._isConnected = True
+    pack.client._roots = [{{"path": "/vol1/downloads", "isDefault": True}}]
+    pack.client._defaultRoot = "/vol1/downloads"
+    pack.client.runAsync = lambda coro, **kw: coro.close()
+    ctrl._setMode("nas")
+
+    url1 = "https://www.bilibili.com/video/BV1reconcile"
+    state1 = {{
+        "items": [{{
+            "url": url1,
+            "name": "video-a.mp4",
+            "fileSize": 1048576,
+            "isParsing": False,
+            "packFields": {{
+                "duration": 120,
+                "startTime": 0,
+                "endTime": 120,
+                "controls": [
+                    {{"id": "video", "title": "视频", "value": "80-7", "options": [{{"key": "80-7", "label": "1080P"}}, {{"key": "64-7", "label": "720P"}}], "isOptional": True}},
+                    {{"id": "cover", "title": "封面", "value": "1", "isToggle": True, "isOptional": True}},
+                ],
+            }},
+        }}],
+    }}
+    ctrl._renderNasDraft(state1)
+    card1 = dialog.draftGroup._cardByUrl[url1]
+    assert isinstance(card1, NasDraftCard)
+
+    # Track spurious controlChanged emissions during in-place update
+    spurious = []
+    card1.controlChanged.connect(lambda *a: spurious.append(a))
+
+    # Update name, fileSize, control values, trim range -> MUST keep same NasDraftCard instance
+    state2 = {{
+        "items": [{{
+            "url": url1,
+            "name": "video-renamed.mp4",
+            "fileSize": 2097152,
+            "isParsing": False,
+            "packFields": {{
+                "duration": 120,
+                "startTime": 10,
+                "endTime": 60,
+                "controls": [
+                    {{"id": "video", "title": "视频", "value": "64-7", "options": [{{"key": "80-7", "label": "1080P"}}, {{"key": "64-7", "label": "720P"}}], "isOptional": True}},
+                    {{"id": "cover", "title": "封面", "value": "", "isToggle": True, "isOptional": True}},
+                ],
+            }},
+        }}],
+    }}
+    ctrl._renderNasDraft(state2)
+    assert dialog.draftGroup._cardByUrl[url1] is card1, "NasDraftCard should be updated in place!"
+    assert card1.nameLabel.text() == "video-renamed.mp4"
+    assert card1._controlButtons["video"].selectedValue() == "64-7"
+    assert not card1._controlButtons["cover"].isChecked()
+    assert card1._rangeSlider.startValue() == 10 and card1._rangeSlider.endValue() == 60
+    assert not spurious, f"In-place update must not emit controlChanged: {{spurious}}"
+
+    # Kind change (NasDraftCard -> FailedDraftCard) MUST fall back cleanly to rebuild
+    ctrl._renderNasDraft({{"items": [{{"url": url1, "isParsing": False, "error": {{"message": "404"}}}}]}})
+    assert isinstance(dialog.draftGroup._cardByUrl[url1], FailedDraftCard)
+    assert dialog.draftGroup._cardByUrl[url1] is not card1
+
+    print("PERF_BATCH1_AND_BATCH3_OK")
+    """
+    res = _run_gd3_subprocess(script)
+    assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "PERF_BATCH1_AND_BATCH3_OK" in res.stdout

@@ -1,6 +1,7 @@
 """Persistent configuration and multi-server profile model for fnOS NAS Peer Link."""
 from __future__ import annotations
 
+import ipaddress
 import json
 from dataclasses import dataclass
 from typing import Any
@@ -15,6 +16,113 @@ from app.config.cfg import (
     cfg,
 )
 from app.models.pack import PackConfig
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    """Normalized HTTP/WS endpoint supporting http/https, IPv4/IPv6, custom ports, and basePath."""
+
+    scheme: str
+    host: str
+    port: int
+    basePath: str = ""
+
+    @classmethod
+    def parse(cls, raw: str, *, defaultPort: int = 14371) -> Endpoint:
+        cleaned = str(raw or "").strip()
+        if not cleaned:
+            return cls(scheme="http", host="", port=int(defaultPort), basePath="")
+
+        hasScheme = "://" in cleaned
+        toParse = cleaned if hasScheme else f"http://{cleaned}"
+        parsed = urlsplit(toParse)
+
+        scheme = (parsed.scheme or "http").lower()
+        if scheme == "wss":
+            scheme = "https"
+        elif scheme == "ws" or scheme not in {"http", "https"}:
+            scheme = "http"
+
+        host = (parsed.hostname or "").strip()
+        if parsed.port is not None:
+            port = int(parsed.port)
+        elif hasScheme:
+            port = 443 if scheme == "https" else 80
+        else:
+            port = int(defaultPort)
+
+        path = (parsed.path or "").strip()
+        if path in {"", "/"}:
+            basePath = ""
+        else:
+            basePath = "/" + path.strip("/")
+
+        return cls(scheme=scheme, host=host, port=port, basePath=basePath)
+
+    @classmethod
+    def fromHostPort(cls, host: str, port: int = 14371) -> Endpoint:
+        cleaned = str(host or "").strip()
+        if "://" in cleaned:
+            return cls.parse(cleaned, defaultPort=port)
+        if not cleaned:
+            return cls(scheme="http", host="", port=int(port or 14371), basePath="")
+        bare = cleaned.strip("[]")
+        return cls(scheme="http", host=bare, port=int(port or 14371), basePath="")
+
+    @property
+    def isValid(self) -> bool:
+        return bool(self.host) and 1 <= self.port <= 65535
+
+    @property
+    def isTls(self) -> bool:
+        return self.scheme == "https"
+
+    @property
+    def wsScheme(self) -> str:
+        return "wss" if self.isTls else "ws"
+
+    @property
+    def isIpv6(self) -> bool:
+        return ":" in self.host
+
+    @property
+    def hostLiteral(self) -> str:
+        return f"[{self.host}]" if self.isIpv6 else self.host
+
+    @property
+    def isDefaultPort(self) -> bool:
+        return (self.isTls and self.port == 443) or (not self.isTls and self.port == 80)
+
+    @property
+    def hostHeader(self) -> str:
+        return self.hostLiteral if self.isDefaultPort else f"{self.hostLiteral}:{self.port}"
+
+    @property
+    def baseUrl(self) -> str:
+        if not self.host:
+            return ""
+        return f"{self.scheme}://{self.hostHeader}{self.basePath}"
+
+    @property
+    def isPrivateHost(self) -> bool:
+        if not self.host:
+            return False
+        try:
+            addr = ipaddress.ip_address(self.host)
+            return bool(addr.is_private or addr.is_loopback or addr.is_link_local)
+        except ValueError:
+            lower = self.host.lower()
+            return lower == "localhost" or lower.endswith((".local", ".lan", ".ts.net"))
+
+    def httpPath(self, relPath: str) -> str:
+        rel = "/" + str(relPath or "").lstrip("/")
+        return f"{self.basePath}{rel}" if self.basePath else rel
+
+    def httpUrl(self, relPath: str) -> str:
+        if not self.host:
+            return ""
+        rel = "/" + str(relPath or "").lstrip("/")
+        return f"{self.baseUrl}{rel}"
 
 
 @dataclass
@@ -37,12 +145,8 @@ class ServerProfile:
     def displayName(self) -> str:
         if self.name.strip():
             return self.name.strip()
-        raw = self.url.strip()
-        if raw:
-            parsed = urlsplit(raw if "://" in raw else f"http://{raw}")
-            if parsed.hostname:
-                return parsed.hostname
-        return "NAS"
+        ep = Endpoint.parse(self.url)
+        return ep.host or "NAS"
 
     def toDict(self) -> dict[str, Any]:
         return {
@@ -78,22 +182,6 @@ class ServerProfile:
             allowInsecureTls=bool(data.get("allowInsecureTls", False)),
             socks5Proxy=str(data.get("socks5Proxy") or "").strip(),
         )
-
-
-def _splitUrlHostPort(rawUrl: str, defaultPort: int = 14371) -> tuple[str, int]:
-    cleaned = rawUrl.strip()
-    if not cleaned:
-        return "", defaultPort
-    hasScheme = "://" in cleaned
-    parsed = urlsplit(cleaned if hasScheme else f"http://{cleaned}")
-    host = parsed.hostname or ""
-    if parsed.port is not None:
-        port = parsed.port
-    elif hasScheme:
-        port = 443 if parsed.scheme.lower() == "https" else 80
-    else:
-        port = defaultPort
-    return host, port
 
 
 class FnosConfig(PackConfig):
@@ -210,12 +298,12 @@ class FnosConfig(PackConfig):
             (self.activeServerId, targetActive),
         ]
         if active is not None:
-            host, port = _splitUrlHostPort(active.url)
+            ep = Endpoint.parse(active.url)
             updates.extend([
-                (self.host, host),
-                (self.port, max(1, min(65535, int(port)))),
+                (self.host, ep.host),
+                (self.port, max(1, min(65535, int(ep.port)))),
                 (self.token, active.token),
-                (self.hostname, active.name or host),
+                (self.hostname, active.name or ep.host),
                 (self.autoConnect, bool(active.autoConnect)),
                 (self.syncPcSettings, bool(active.syncPcSettings)),
                 (self.lastNasFolder, active.lastFolder),

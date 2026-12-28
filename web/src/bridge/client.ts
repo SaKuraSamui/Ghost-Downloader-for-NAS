@@ -3,8 +3,9 @@ import type { ConnectionStatus, HealthInfo, NasFsListResponse, NasFsRootsRespons
 type Listener = (key: string, data: unknown) => void;
 type StatusListener = (status: ConnectionStatus) => void;
 type ApiEnvelope<T> = {
-  ok?: boolean; result?: T; data?: T;
-  error?: string | { code?: string; message?: string; defaultRoot?: string; params?: { defaultRoot?: string } };
+  ok?: boolean;
+  data?: T;
+  error?: { code?: string; message?: string; params?: { defaultRoot?: string } };
 };
 
 export class NasFsError extends Error {
@@ -34,12 +35,12 @@ async function fetchJson<T>(path: string, init?: RequestInit, fallbackCode?: (st
   const payload = (await res.json().catch(() => ({}))) as ApiEnvelope<T>;
   if (!res.ok || payload.ok === false) {
     const err = payload.error;
-    const msg = typeof err === "string" ? err : err?.message || `Request failed (${res.status})`;
-    const code = (typeof err === "object" ? err?.code : undefined) ?? fallbackCode?.(res.status);
-    const defaultRoot = typeof err === "object" ? (err?.defaultRoot ?? err?.params?.defaultRoot) : undefined;
+    const msg = err?.message || `Request failed (${res.status})`;
+    const code = err?.code ?? fallbackCode?.(res.status);
+    const defaultRoot = err?.params?.defaultRoot;
     throw code || defaultRoot ? new NasFsError(msg, code, defaultRoot) : new Error(msg);
   }
-  return (payload.result !== undefined ? payload.result : payload.data ?? payload) as T;
+  return payload.data as T;
 }
 
 export class BridgeClient {
@@ -129,8 +130,6 @@ export class BridgeClient {
     this.status = next;
     this.statusListeners.forEach((fn) => fn(next));
   }
-
-  getStatus = (): ConnectionStatus => this.status;
 
   onStatus(listener: StatusListener): () => void {
     this.statusListeners.add(listener);

@@ -63,11 +63,6 @@ def createSocket(host: str, port: int) -> socket.socket:
     return sock
 
 
-def _isLoopbackOnly() -> bool:
-    item = getattr(cfg, "isLoopbackOnly", None)
-    return True if item is None else bool(item.value)
-
-
 class PortListener:
     listenStateChanged = Signal(object)
 
@@ -119,7 +114,7 @@ class PortListener:
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:
-            targetHost = "127.0.0.1" if _isLoopbackOnly() else "0.0.0.0"
+            targetHost = "127.0.0.1" if bool(cfg.isLoopbackOnly.value) else "0.0.0.0"
             if (
                 ports
                 and self._servers

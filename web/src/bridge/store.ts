@@ -22,6 +22,7 @@ export interface AppStore {
   authRequired: boolean;
   authenticated: boolean;
   healthReady: boolean;
+  version: string;
   connection: ConnectionStatus;
   hasLoadedTasks: boolean;
   rawTasks: TaskUiState[];
@@ -63,14 +64,50 @@ export interface AppStore {
   addRecentFolder: (folder: string) => void;
   showSnackbar: (message: string, actionLabel?: string, onAction?: () => void) => void;
   dismissSnackbar: (id: number) => void;
+  safeInvoke: (method: string, ...args: unknown[]) => Promise<void>;
   updateSetting: (key: string, value: unknown) => Promise<void>;
   resolvePeerPair: (requestId: string, approved: boolean) => Promise<void>;
   resolveNameConflict: (taskId: string, choice: string, applyToRest: boolean) => Promise<void>;
 }
 
 let snackbarSeq = 1;
-const mergeTasks = (raw: TaskUiState[], map: Record<string, TaskUiState>) =>
-  Object.keys(map).length ? raw.map((t) => (map[t.id] ? { ...t, ...map[t.id] } : t)) : raw;
+
+function shallowEqualValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  if (keysA.length !== Object.keys(objB).length) return false;
+  for (const k of keysA) {
+    if (!Object.is(objA[k], objB[k])) return false;
+  }
+  return true;
+}
+
+function taskEqual(a: TaskUiState, b: TaskUiState): boolean {
+  if (a === b) return true;
+  const keysA = Object.keys(a) as Array<keyof TaskUiState>;
+  if (keysA.length !== Object.keys(b).length) return false;
+  for (const k of keysA) {
+    if (!shallowEqualValue(a[k], b[k])) return false;
+  }
+  return true;
+}
+
+const mergeTasks = (raw: TaskUiState[], map: Record<string, TaskUiState>, prev: TaskUiState[]): TaskUiState[] => {
+  const prevById = prev.length ? new Map(prev.map((t) => [t.id, t])) : null;
+  const hasMap = Object.keys(map).length > 0;
+  let changed = raw.length !== prev.length;
+  const next = raw.map((t, idx) => {
+    const candidate = hasMap && map[t.id] ? { ...t, ...map[t.id] } : t;
+    const old = prevById?.get(t.id);
+    const result = old && taskEqual(old, candidate) ? old : candidate;
+    if (!changed && prev[idx] !== result) changed = true;
+    return result;
+  });
+  return changed ? next : prev;
+};
 
 export const useAppStore = create<AppStore>((set, get) => {
   const safeInvoke = async (method: string, ...args: unknown[]) => {
@@ -84,6 +121,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     authRequired: false,
     authenticated: true,
     healthReady: false,
+    version: "",
     connection: "connecting",
     hasLoadedTasks: false,
     rawTasks: [],
@@ -132,6 +170,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       window.setTimeout(() => get().dismissSnackbar(id), 3800);
     },
     dismissSnackbar: (id) => set((s) => ({ snackbars: s.snackbars.filter((i) => i.id !== id) })),
+    safeInvoke,
     updateSetting: (key, value) => safeInvoke("setSetting", key, value),
     resolvePeerPair: (id, approved) => { set({ peerPairRequest: null }); return safeInvoke("approvePeerPair", id, approved); },
     resolveNameConflict: (id, choice, rest) => { set({ nameConflict: null }); return safeInvoke("setNameConflictChoice", id, choice, rest); },
@@ -158,11 +197,11 @@ export const useAppStore = create<AppStore>((set, get) => {
         }),
         bridge.observe<TaskUiState[]>("tasks", (raw) => {
           const list = Array.isArray(raw) ? raw : [];
-          set({ rawTasks: list, tasks: mergeTasks(list, get().progressMap), hasLoadedTasks: true });
+          set({ rawTasks: list, tasks: mergeTasks(list, get().progressMap, get().tasks), hasLoadedTasks: true });
         }),
         bridge.observe<Record<string, TaskUiState>>("taskProgress", (map) => {
           const m = map && typeof map === "object" ? map : {};
-          set({ progressMap: m, tasks: mergeTasks(get().rawTasks, m) });
+          set({ progressMap: m, tasks: mergeTasks(get().rawTasks, m, get().tasks) });
         }),
         bridge.observe<Settings>("settings", (settings) => settings && set({ settings })),
         bridge.observe<CategoryState>("categoryState", (c) =>
@@ -215,7 +254,8 @@ export const useAppStore = create<AppStore>((set, get) => {
             : (h?.uiMode === "standalone" || platform === "docker" ? "standalone" : "iframe");
           const authRequired = Boolean(h?.authRequired);
           const authenticated = authRequired ? Boolean(h?.authenticated) : true;
-          set({ platform, uiMode, authRequired, authenticated, healthReady: true });
+          const version = typeof h?.version === "string" ? h.version : "";
+          set({ platform, uiMode, authRequired, authenticated, healthReady: true, version });
           if (authenticated) bridge.connect();
         })
         .catch(() => {

@@ -11,11 +11,9 @@ const DEVICES: Record<DevicePreset, { w: number; h: number; label: string }> = {
 };
 
 function isPreviewEnabled(): boolean {
-  try {
-    const p = new URLSearchParams(window.location.search);
-    if (p.get("embed") === "1") return false;
-    return import.meta.env.DEV || p.get("preview") === "1";
-  } catch { return false; }
+  const p = new URLSearchParams(window.location.search);
+  if (p.get("embed") === "1") return false;
+  return import.meta.env.DEV || p.get("preview") === "1";
 }
 
 function PillGroup<T extends string>({ value, options, onChange }: { value: T; options: Array<[T, string]>; onChange: (v: T) => void }) {

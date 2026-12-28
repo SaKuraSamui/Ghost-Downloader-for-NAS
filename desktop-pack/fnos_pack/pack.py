@@ -87,11 +87,8 @@ class FnosPack(FeaturePack):
                 continue
             if not NasClient.isSyncableConfigItem(attrName, item):
                 continue
-            try:
-                item.valueChanged.connect(self._onLocalConfigChanged)
-                self._watchedItems.append(item)
-            except Exception:
-                continue
+            item.valueChanged.connect(self._onLocalConfigChanged)
+            self._watchedItems.append(item)
 
     def _uninstallSyncWatcher(self) -> None:
         if not self._syncHooksInstalled:
@@ -107,12 +104,12 @@ class FnosPack(FeaturePack):
         ):
             try:
                 sig.disconnect(slot)
-            except Exception:
+            except (RuntimeError, TypeError):
                 pass
         for item in self._watchedItems:
             try:
                 item.valueChanged.disconnect(self._onLocalConfigChanged)
-            except Exception:
+            except (RuntimeError, TypeError):
                 pass
         self._watchedItems.clear()
 

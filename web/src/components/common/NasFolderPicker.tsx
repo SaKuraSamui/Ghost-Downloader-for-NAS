@@ -137,7 +137,7 @@ export function NasFolderPicker({ open, onOpenChange, initialPath, onSelect }: N
     bridge.getNasRoots().then((res) => {
       const list = Array.isArray(res.roots) ? res.roots : [];
       setRoots(list);
-      const fallback = res.defaultRoot || res.defaultFolder || list.find((r) => r.isDefault)?.path || list.find((r) => r.source === "share" && r.writable !== false)?.path || list[0]?.path;
+      const fallback = res.defaultRoot || list[0]?.path;
       if (fallback) setDefaultRoot(fallback);
     }).catch(() => {});
     loadDir(initialPath);

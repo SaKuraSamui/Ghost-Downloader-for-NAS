@@ -25,38 +25,15 @@ from loguru import logger
 from app.config.constants import VERSION
 from app.models.task import TaskError, toTaskError
 from app.signal import Signal
+from app.update import isNewer, parseVersion
 
 NAS_REPO = "SaKuraSamui/Ghost-Downloader-for-NAS"
-NAS_APP_VERSION = os.environ.get("GD_APP_VERSION", "").strip() or "4.7.1.1"
+NAS_APP_VERSION = os.environ.get("GD_APP_VERSION", "").strip() or "4.7.3"
 VERSIONS_JSON_URL = f"https://raw.githubusercontent.com/{NAS_REPO}/main/versions.json"
 RELEASES_API_BASE = f"https://api.github.com/repos/{NAS_REPO}/releases"
 RELEASES_PAGE_URL = f"https://github.com/{NAS_REPO}/releases"
 DOCKER_UPGRADE_CMD = "docker compose pull && docker compose up -d"
 _USER_AGENT = f"GhostDownloader-NAS/{VERSION}"
-
-
-def parseVersion(raw: str) -> tuple[int, ...]:
-    """Parse dotted numeric version strings (e.g. 'v4.7.1.1') into comparable int tuples."""
-    segments: list[int] = []
-    acc, hasDigit = 0, False
-    for ch in (raw or "").strip().lstrip("vV"):
-        if ch.isdigit():
-            acc = acc * 10 + int(ch)
-            hasDigit = True
-        elif ch == "." and hasDigit:
-            segments.append(acc)
-            acc, hasDigit = 0, False
-        else:
-            break
-    if hasDigit:
-        segments.append(acc)
-    while segments and segments[-1] == 0:
-        segments.pop()
-    return tuple(segments)
-
-
-def isNewer(current: str, latest: str) -> bool:
-    return parseVersion(latest) > parseVersion(current)
 
 
 def _normalizeSha256(raw: str) -> str:
@@ -66,12 +43,18 @@ def _normalizeSha256(raw: str) -> str:
     return val
 
 
+_SSL_CONTEXT: ssl.SSLContext | None = None
+
+
 def _strictSslContext() -> ssl.SSLContext:
     """Always enforce strict TLS certificate verification using certifi CA bundle."""
-    ctx = ssl.create_default_context(cafile=certifi.where())
-    ctx.check_hostname = True
-    ctx.verify_mode = ssl.CERT_REQUIRED
-    return ctx
+    global _SSL_CONTEXT
+    if _SSL_CONTEXT is None:
+        ctx = ssl.create_default_context(cafile=certifi.where())
+        ctx.check_hostname = True
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        _SSL_CONTEXT = ctx
+    return _SSL_CONTEXT
 
 
 def _isSafeRelativeMember(name: str, targetRoot: Path) -> Path:
@@ -406,14 +389,25 @@ class NasUpdateService:
         self._stagingDir.mkdir(parents=True, exist_ok=True)
         archivePath = self._stagingDir / filename
         stagedDir = self._stagingDir / "app_new"
+        loop = asyncio.get_running_loop()
         lastPct = -1
+
+        def _emitProgress(value: float) -> None:
+            self._emit(targetId, UpdateState.DOWNLOADING, progress=value)
 
         def reportProgress(pct: float) -> None:
             nonlocal lastPct
             rounded = int(pct)
             if rounded != lastPct:
                 lastPct = rounded
-                self._emit(targetId, UpdateState.DOWNLOADING, progress=float(rounded))
+                try:
+                    if asyncio.get_running_loop() is loop:
+                        _emitProgress(float(rounded))
+                        return
+                except RuntimeError:
+                    pass
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(_emitProgress, float(rounded))
 
         try:
             await self._downloadFn(url, archivePath, reportProgress)

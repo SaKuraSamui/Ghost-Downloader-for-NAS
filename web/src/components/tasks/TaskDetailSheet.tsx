@@ -20,7 +20,10 @@ export interface TaskDetailSheetProps {
 }
 
 export function TaskDetailSheet({ taskId, onClose, onRequestDelete, onRequestChecksum }: TaskDetailSheetProps) {
-  const { language, categories, showSnackbar } = useAppStore();
+  const language = useAppStore((s) => s.language);
+  const categories = useAppStore((s) => s.categories);
+  const showSnackbar = useAppStore((s) => s.showSnackbar);
+  const safeInvoke = useAppStore((s) => s.safeInvoke);
   const liveTask = useAppStore((s) => (taskId ? s.tasks.find((t) => t.id === taskId) : undefined));
 
   const [detail, setDetail] = useState<TaskDetail | null>(null);
@@ -77,8 +80,8 @@ export function TaskDetailSheet({ taskId, onClose, onRequestDelete, onRequestChe
   const isRunning = merged?.status === "RUNNING";
   const isActive = isRunning || merged?.status === "WAITING";
   const isCompleted = merged?.status === "COMPLETED";
-  const upSpeed = merged?.uploadSpeed ?? merged?.secondarySpeed ?? 0;
-  const canFinish = Boolean(merged?.canFinish ?? merged?.canStop);
+  const upSpeed = merged?.uploadSpeed ?? 0;
+  const canFinish = Boolean(merged?.canFinish);
   const packUi = merged ? getPackUi(merged.packId) : undefined;
   const packDetailMerged = merged ? { ...(merged.packFields ?? {}), ...(merged.packDetail ?? {}) } : {};
   const category = categories.categories.find((c) => c.categoryId === merged?.categoryId);
@@ -116,19 +119,19 @@ export function TaskDetailSheet({ taskId, onClose, onRequestDelete, onRequestChe
 
           <div className="flex flex-wrap gap-2">
             {canFinish ? (
-              <Button size="sm" variant="filled" icon={<Icon name="stop" size={16} />} onClick={() => bridge.invoke("finishTask", merged.id).catch((e) => showSnackbar(String(e)))}>
+              <Button size="sm" variant="filled" icon={<Icon name="stop" size={16} />} onClick={() => void safeInvoke("finishTask", merged.id)}>
                 {translate(language, "actionStop")}
               </Button>
             ) : !isCompleted ? (
-              <Button size="sm" variant="filled" icon={<Icon name={isActive ? "pause" : "play"} size={16} />} onClick={() => bridge.invoke(isActive ? "pause" : "resume", merged.id).catch((e) => showSnackbar(String(e)))}>
+              <Button size="sm" variant="filled" icon={<Icon name={isActive ? "pause" : "play"} size={16} />} onClick={() => void safeInvoke(isActive ? "pause" : "resume", merged.id)}>
                 {translate(language, isActive ? "actionPause" : "actionResume")}
               </Button>
             ) : merged.isSeeding ? (
-              <Button size="sm" variant="filled" icon={<Icon name="pause" size={16} />} onClick={() => bridge.invoke("stopSeeding", merged.id).catch((e) => showSnackbar(String(e)))}>
+              <Button size="sm" variant="filled" icon={<Icon name="pause" size={16} />} onClick={() => void safeInvoke("stopSeeding", merged.id)}>
                 停止做种
               </Button>
             ) : merged.canSeed && !merged.isFileMissing ? (
-              <Button size="sm" variant="tonal" icon={<Icon name="play" size={16} />} onClick={() => bridge.invoke("startSeeding", merged.id).catch((e) => showSnackbar(String(e)))}>
+              <Button size="sm" variant="tonal" icon={<Icon name="play" size={16} />} onClick={() => void safeInvoke("startSeeding", merged.id)}>
                 开始做种
               </Button>
             ) : null}

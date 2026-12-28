@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { useShallow } from "zustand/react/shallow";
 import { bridge } from "../bridge/client";
 import { useAppStore } from "../bridge/store";
 import { translate } from "../i18n";
@@ -24,10 +25,29 @@ export interface TasksViewProps {
 
 export function TasksView({ onOpenDraftWithUrls, onSelectingChange }: TasksViewProps) {
   const {
-    language, tasks, hasLoadedTasks, settings, categories, sortField, sortDesc, setSort,
+    language, tasks, hasLoadedTasks, isSpeedLimitEnabled, shouldDeleteFilesOnRemove,
+    categories, sortField, sortDesc, setSort,
     activeSectionOpen, completedSectionOpen, toggleActiveSection, toggleCompletedSection,
-    selectedTaskId, setSelectedTaskId, showSnackbar,
-  } = useAppStore();
+    selectedTaskId, setSelectedTaskId, showSnackbar, safeInvoke,
+  } = useAppStore(useShallow((s) => ({
+    language: s.language,
+    tasks: s.tasks,
+    hasLoadedTasks: s.hasLoadedTasks,
+    isSpeedLimitEnabled: Boolean(s.settings?.isSpeedLimitEnabled),
+    shouldDeleteFilesOnRemove: Boolean(s.settings?.shouldDeleteFilesOnRemove),
+    categories: s.categories,
+    sortField: s.sortField,
+    sortDesc: s.sortDesc,
+    setSort: s.setSort,
+    activeSectionOpen: s.activeSectionOpen,
+    completedSectionOpen: s.completedSectionOpen,
+    toggleActiveSection: s.toggleActiveSection,
+    toggleCompletedSection: s.toggleCompletedSection,
+    selectedTaskId: s.selectedTaskId,
+    setSelectedTaskId: s.setSelectedTaskId,
+    showSnackbar: s.showSnackbar,
+    safeInvoke: s.safeInvoke,
+  })));
 
   const [filter, setFilter] = useState<FilterMode>("all");
   const [query, setQuery] = useState("");
@@ -67,6 +87,12 @@ export function TasksView({ onOpenDraftWithUrls, onSelectingChange }: TasksViewP
   const activeTasks = useMemo(() => filteredTasks.filter((t) => t.status !== "COMPLETED"), [filteredTasks]);
   const completedTasks = useMemo(() => filteredTasks.filter((t) => t.status === "COMPLETED"), [filteredTasks]);
   const orderedIds = useMemo(() => filteredTasks.map((t) => t.id), [filteredTasks]);
+  const categoryMap = useMemo(
+    () => new Map(categories.categories.map((c) => [c.categoryId, c])),
+    [categories.categories]
+  );
+  const orderedIdsRef = useRef(orderedIds);
+  orderedIdsRef.current = orderedIds;
 
   useEffect(() => {
     const inInput = (el: EventTarget | null) => {
@@ -89,19 +115,24 @@ export function TasksView({ onOpenDraftWithUrls, onSelectingChange }: TasksViewP
     return () => { window.removeEventListener("keydown", onKeyDown); window.removeEventListener("paste", onPaste); };
   }, [isSelecting, orderedIds, onOpenDraftWithUrls]);
 
-  const handleSelectClick = (task: TaskUiState, e: MouseEvent) => {
+  const handleSelectClick = useCallback((taskId: string, e: MouseEvent) => {
     setIsSelecting(true);
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (e.shiftKey && lastClickedIdRef.current) {
-        const [a, b] = [orderedIds.indexOf(lastClickedIdRef.current), orderedIds.indexOf(task.id)];
-        if (a >= 0 && b >= 0) { for (let i = Math.min(a, b); i <= Math.max(a, b); i++) next.add(orderedIds[i]); return next; }
+        const ids = orderedIdsRef.current;
+        const [a, b] = [ids.indexOf(lastClickedIdRef.current), ids.indexOf(taskId)];
+        if (a >= 0 && b >= 0) { for (let i = Math.min(a, b); i <= Math.max(a, b); i++) next.add(ids[i]); return next; }
       }
-      next.has(task.id) ? next.delete(task.id) : next.add(task.id);
+      next.has(taskId) ? next.delete(taskId) : next.add(taskId);
       return next;
     });
-    lastClickedIdRef.current = task.id;
-  };
+    lastClickedIdRef.current = taskId;
+  }, []);
+
+  const handleOpenDetail = useCallback((taskId: string) => setSelectedTaskId(taskId), [setSelectedTaskId]);
+  const handleRequestDelete = useCallback((taskId: string) => setDeleteIds([taskId]), []);
+  const handleRequestChecksum = useCallback((taskId: string, computed: string[]) => setChecksumTarget({ id: taskId, computed }), []);
 
   const handleDrop = (e: DragEvent) => {
     e.preventDefault(); setDraggingOver(false);
@@ -129,12 +160,12 @@ export function TasksView({ onOpenDraftWithUrls, onSelectingChange }: TasksViewP
   const renderTaskCard = (task: TaskUiState) => (
     <TaskCard
       key={task.id} task={task}
-      category={categories.categories.find((c) => c.categoryId === task.categoryId)}
+      category={categoryMap.get(task.categoryId)}
       isCategoryEnabled={categories.isEnabled} isSelecting={isSelecting} isSelected={selectedIds.has(task.id)}
-      onSelectClick={(e) => handleSelectClick(task, e)}
-      onOpenDetail={() => setSelectedTaskId(task.id)}
-      onRequestDelete={() => setDeleteIds([task.id])}
-      onRequestChecksum={() => setChecksumTarget({ id: task.id, computed: Object.keys(task.checksums || {}) })}
+      onSelectClick={handleSelectClick}
+      onOpenDetail={handleOpenDetail}
+      onRequestDelete={handleRequestDelete}
+      onRequestChecksum={handleRequestChecksum}
     />
   );
 
@@ -182,15 +213,15 @@ export function TasksView({ onOpenDraftWithUrls, onSelectingChange }: TasksViewP
               <div className="flex-1" />
               <button type="button" onClick={() => setSpeedDialogOpen(true)} className="inline-flex items-center gap-1 h-10 px-2.5 rounded-[10px] text-xs font-semibold text-[var(--md-sys-color-primary)] hover:bg-[color-mix(in_srgb,var(--md-sys-color-primary)_8%,transparent)] tabular-nums cursor-pointer shrink-0" title={translate(language, "speedLimitTitle")}>
                 <Icon name="download" size={16} />
-                <span>{settings?.isSpeedLimitEnabled ? `${formatSpeed(totalSpeed)} (限)` : formatSpeed(totalSpeed)}</span>
+                <span>{isSpeedLimitEnabled ? `${formatSpeed(totalSpeed)} (限)` : formatSpeed(totalSpeed)}</span>
               </button>
               <IconButton label={translate(language, "searchTasks")} onClick={() => setMobileSearchOpen(true)}><Icon name="search" size={22} /></IconButton>
               <DropdownMenu.Root>
                 <DropdownMenu.Trigger asChild><IconButton label="更多"><Icon name="more_vert" size={22} /></IconButton></DropdownMenu.Trigger>
                 <DropdownMenu.Portal>
                   <DropdownMenu.Content align="end" sideOffset={4} className={`${MENU_CLS} min-w-[184px]`}>
-                    <DropdownMenu.Item onSelect={() => runBridge(() => bridge.invoke("resumeAll"))} className={ITEM_CLS}><span className="flex items-center gap-2.5"><Icon name="play" size={18} />{translate(language, "startAll")}</span></DropdownMenu.Item>
-                    <DropdownMenu.Item onSelect={() => runBridge(() => bridge.invoke("pauseAll"))} className={ITEM_CLS}><span className="flex items-center gap-2.5"><Icon name="pause" size={18} />{translate(language, "pauseAll")}</span></DropdownMenu.Item>
+                    <DropdownMenu.Item onSelect={() => void safeInvoke("resumeAll")} className={ITEM_CLS}><span className="flex items-center gap-2.5"><Icon name="play" size={18} />{translate(language, "startAll")}</span></DropdownMenu.Item>
+                    <DropdownMenu.Item onSelect={() => void safeInvoke("pauseAll")} className={ITEM_CLS}><span className="flex items-center gap-2.5"><Icon name="pause" size={18} />{translate(language, "pauseAll")}</span></DropdownMenu.Item>
                     <DropdownMenu.Separator className="my-1 h-px bg-[var(--md-sys-color-outline-variant)]/50" />
                     <DropdownMenu.Item onSelect={() => { setIsSelecting(true); setSelectedIds(new Set()); }} className={ITEM_CLS}><span className="flex items-center gap-2.5"><Icon name="checklist" size={18} />{translate(language, "actionSelect")}</span></DropdownMenu.Item>
                     <DropdownMenu.Separator className="my-1 h-px bg-[var(--md-sys-color-outline-variant)]/50" />
@@ -227,11 +258,11 @@ export function TasksView({ onOpenDraftWithUrls, onSelectingChange }: TasksViewP
 
       <div className="hidden md:flex flex-wrap items-center gap-2 px-7 pb-3 shrink-0">
         <SegmentedButtonGroup<FilterMode> value={filter} onChange={setFilter} options={filterOpts} />
-        <Button size="sm" variant="tonal" icon={<Icon name="play" size={16} />} onClick={() => runBridge(() => bridge.invoke("resumeAll"))}>{translate(language, "startAll")}</Button>
-        <Button size="sm" variant="tonal" icon={<Icon name="pause" size={16} />} onClick={() => runBridge(() => bridge.invoke("pauseAll"))}>{translate(language, "pauseAll")}</Button>
+        <Button size="sm" variant="tonal" icon={<Icon name="play" size={16} />} onClick={() => void safeInvoke("resumeAll")}>{translate(language, "startAll")}</Button>
+        <Button size="sm" variant="tonal" icon={<Icon name="pause" size={16} />} onClick={() => void safeInvoke("pauseAll")}>{translate(language, "pauseAll")}</Button>
         <IconButton size="sm" variant={isSelecting ? "tonal" : "standard"} label={translate(language, "actionSelect")} onClick={() => { setIsSelecting((v) => !v); setSelectedIds(new Set()); }}><Icon name="checklist" size={19} /></IconButton>
         <div className="flex-1" />
-        <Chip label={settings?.isSpeedLimitEnabled ? `${formatSpeed(totalSpeed)} (限速)` : formatSpeed(totalSpeed)} selected={Boolean(settings?.isSpeedLimitEnabled)} icon={<Icon name="speed" size={15} />} onClick={() => setSpeedDialogOpen(true)} />
+        <Chip label={isSpeedLimitEnabled ? `${formatSpeed(totalSpeed)} (限速)` : formatSpeed(totalSpeed)} selected={isSpeedLimitEnabled} icon={<Icon name="speed" size={15} />} onClick={() => setSpeedDialogOpen(true)} />
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild><Button size="sm" variant="outlined" icon={<Icon name="sort" size={16} />}>{translate(language, "sort")}</Button></DropdownMenu.Trigger>
           {sortMenuContent}
@@ -240,7 +271,7 @@ export function TasksView({ onOpenDraftWithUrls, onSelectingChange }: TasksViewP
           <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild>
               <Button size="sm" variant="outlined" icon={<Icon name="filter" size={16} />}>
-                {categoryFilter === null ? translate(language, "category") : categories.categories.find((c) => c.categoryId === categoryFilter)?.name || translate(language, "uncategorized")}
+                {categoryFilter === null ? translate(language, "category") : categoryMap.get(categoryFilter)?.name || translate(language, "uncategorized")}
               </Button>
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
@@ -309,7 +340,7 @@ export function TasksView({ onOpenDraftWithUrls, onSelectingChange }: TasksViewP
 
       <TaskDetailSheet taskId={selectedTaskId} onClose={() => setSelectedTaskId(null)} onRequestDelete={(id) => setDeleteIds([id])} onRequestChecksum={(id, computed) => setChecksumTarget({ id, computed })} />
       <DeleteTasksDialog
-        open={deleteIds.length > 0} count={deleteIds.length} defaultDeleteFiles={Boolean(settings?.shouldDeleteFilesOnRemove)}
+        open={deleteIds.length > 0} count={deleteIds.length} defaultDeleteFiles={shouldDeleteFilesOnRemove}
         onOpenChange={(o) => !o && setDeleteIds([])}
         onConfirm={(del) => {
           const ids = deleteIds;
@@ -321,7 +352,7 @@ export function TasksView({ onOpenDraftWithUrls, onSelectingChange }: TasksViewP
         }}
       />
       <SpeedLimitDialog open={speedDialogOpen} onOpenChange={setSpeedDialogOpen} />
-      <ChecksumDialog open={Boolean(checksumTarget)} computed={checksumTarget?.computed ?? []} onOpenChange={(o) => !o && setChecksumTarget(null)} onSelectAlgorithm={(alg) => checksumTarget && runBridge(() => bridge.invoke("startChecksum", checksumTarget.id, alg))} />
+      <ChecksumDialog open={Boolean(checksumTarget)} computed={checksumTarget?.computed ?? []} onOpenChange={(o) => !o && setChecksumTarget(null)} onSelectAlgorithm={(alg) => checksumTarget && void safeInvoke("startChecksum", checksumTarget.id, alg)} />
     </div>
   );
 }

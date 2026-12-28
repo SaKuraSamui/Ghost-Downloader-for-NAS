@@ -31,15 +31,15 @@ def read_fpk_version() -> str:
             m = re.match(r"^\s*version\s*=\s*(\S+)\s*$", line)
             if m:
                 return m.group(1)
-    return "4.7.1"
+    return "4.7.3"
 
 
 def read_pack_manifest() -> tuple[str, str]:
     if PACK_MANIFEST.is_file():
         data = tomllib.loads(PACK_MANIFEST.read_text(encoding="utf-8"))
         pack_tbl = data.get("pack") if isinstance(data.get("pack"), dict) else data
-        return str(pack_tbl.get("version", "4.7.1")), str(pack_tbl.get("gdMinVersion", "4.6.0"))
-    return "4.7.1", "4.6.0"
+        return str(pack_tbl.get("version", "4.7.3")), str(pack_tbl.get("gdMinVersion", "4.6.0"))
+    return "4.7.3", "4.6.0"
 
 
 def artifact_entry(dist_dir: Path, filename: str, base_download_url: str) -> dict[str, object]:

@@ -33,8 +33,8 @@ _BLOCKED = frozenset({
     "browserExtension", "regenerateBrowserToken", "setBrowserPairApproval", "installBrowserExtension",
 })
 _JSON_STR_METHODS = frozenset({
-    "delete", "pauseTasks", "applyTaskFileEdits", "applyTaskEdit", "setTaskCategory",
-    "moveToFront", "submitTasks", "addIncoming", "applyDraftEdit",
+    "delete", "pauseTasks", "applyTaskFileEdits", "setTaskCategory",
+    "moveToFront", "submitTasks", "addIncoming",
     "addCategory", "updateCategory", "reorderCategories",
     "addIdentityPreset", "updateIdentityPreset", "addHeadersPreset", "updateHeadersPreset",
 })
@@ -125,7 +125,6 @@ class Bridge(UpstreamBridge):
         self._pendingTasks: set[asyncio.Task] = set()
         self._editTasks: dict[str, asyncio.Task] = {}
         self._confirmingDraftId: str | None = None
-        self._lastUpdatePercent: int | None = None
         self._releaseNotes: dict[str, dict] = {}
         self._packAdapters: dict[str, Any] = {}
         self._packStates: dict[str, list[str]] = {}
@@ -193,15 +192,17 @@ class Bridge(UpstreamBridge):
     @property
     def isReady(self) -> bool: return self._isReady
 
+    def _setState(self, key: str, value: Any) -> None:
+        self._flows.setState(key, value)
+
     def _onLoopbackChanged(self, *_args) -> None:
-        if hasattr(self._aria2RpcService, "rebind"):
-            self._aria2RpcService.rebind()
+        self._aria2RpcService.rebind()
 
     def _assertAllowedFolder(self, folder: Path | str) -> None:
         if self._nasFs is not None and str(folder).strip() and not self._nasFs.isPathAllowed(folder):
             msg = (
                 "目标目录不在允许访问的 Docker 挂载目录范围内（请检查卷挂载与 GD_DOWNLOAD_ROOTS 配置）"
-                if getattr(self._nasFs, "isMountMode", False)
+                if self._nasFs.isMountMode
                 else "目标目录不在允许访问的共享目录范围内"
             )
             raise ValueError(msg)
@@ -250,15 +251,6 @@ class Bridge(UpstreamBridge):
             for t in list(self._coroutineRunner._running.values()):
                 if t is not cur: t.cancel()
             self._coroutineRunner._pending.clear(); self._coroutineRunner._running.clear()
-            try: self._fileWatcher.close()
-            except Exception: pass
-
-    def stop(self) -> None:
-        self._isReady = False
-        try:
-            self._taskService.stop(); self._taskService.flush(); self._speedMeter.stop()
-            self._aria2RpcService.stop(); self._featureService.deactivate(); self._taskService.flush()
-        finally:
             try: self._fileWatcher.close()
             except Exception: pass
 
@@ -366,7 +358,7 @@ class Bridge(UpstreamBridge):
         token = secrets.token_urlsafe(24)
         cfg.set(cfg.peerLinkToken, token)
         for ws in list(self._peerSockets.values()):
-            if not getattr(ws, "closed", True):
+            if not ws.closed:
                 self._loop.create_task(ws.close())
         self._emitPeerLink()
         return token
@@ -445,17 +437,21 @@ class Bridge(UpstreamBridge):
                 self._assertAllowedFolder(item.task.outputFolder)
         return super().confirmDraft(autoStart=autoStart, draftId=draftId, shouldNotify=shouldNotify)
 
-    def applyDraftEdit(self, url: str, values: str, draftId: str = "main"):
-        parsed = json.loads(values) if isinstance(values, str) else values
+    def _validateEditValues(self, values: str | dict[str, Any]) -> str:
+        if isinstance(values, dict):
+            if values.get("outputFolder"):
+                self._assertAllowedFolder(values["outputFolder"])
+            return json.dumps(values, ensure_ascii=False)
+        parsed = json.loads(values)
         if isinstance(parsed, dict) and parsed.get("outputFolder"):
             self._assertAllowedFolder(parsed["outputFolder"])
-        return super().applyDraftEdit(url, values, draftId)
+        return values
 
-    async def applyTaskEdit(self, taskId: str, values: str) -> None:
-        parsed = json.loads(values) if isinstance(values, str) else values
-        if isinstance(parsed, dict) and parsed.get("outputFolder"):
-            self._assertAllowedFolder(parsed["outputFolder"])
-        return await super().applyTaskEdit(taskId, values)
+    def applyDraftEdit(self, url: str, values: str | dict[str, Any], draftId: str = "main"):
+        return super().applyDraftEdit(url, self._validateEditValues(values), draftId)
+
+    async def applyTaskEdit(self, taskId: str, values: str | dict[str, Any]) -> None:
+        return await super().applyTaskEdit(taskId, self._validateEditValues(values))
 
     def setSetting(self, name: str, value):
         if name == "downloadFolder" and value:
@@ -529,8 +525,8 @@ class Bridge(UpstreamBridge):
             if adapter is not None and callable(optFn := getattr(adapter, "settingOptions", None)):
                 try:
                     entry["settingOptions"] = optFn()
-                except Exception:
-                    pass
+                except Exception as ex:
+                    logger.opt(exception=ex).warning("Pack {} settingOptions() failed", packId)
             if packCfg is not None:
                 cls = packCfg.__class__
                 entry["configClass"] = cls.__name__
@@ -612,17 +608,8 @@ class Bridge(UpstreamBridge):
             self._updateService.check()
 
     def _onUpdateChanged(self, info) -> None:
-        from server.update_service import UpdateState
-
-        if getattr(info, "targetId", "app") != "app":
+        if info.targetId != "app":
             return
-        if info.state == UpdateState.DOWNLOADING:
-            percent = int(info.progress)
-            if percent == self._lastUpdatePercent:
-                return
-            self._lastUpdatePercent = percent
-        else:
-            self._lastUpdatePercent = None
         self._emitUpdate()
 
     def _emitUpdate(self) -> None:

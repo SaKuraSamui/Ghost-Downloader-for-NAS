@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { bridge, resolveApiUrl } from "../../bridge/client";
+import { bridge } from "../../bridge/client";
 import { useAppStore } from "../../bridge/store";
 import { translate } from "../../i18n";
 import { BUILTIN_PACKS, formatPackDisplayName, getPackUi, SchemaPackSettings } from "../../packs/registry";
@@ -90,7 +90,7 @@ export function DownloadSettingsSection({ activeAnchor }: SectionProps) {
   const handleRestoreDefaultFolder = async () => {
     try {
       const res = await bridge.getNasRoots();
-      const target = res.defaultRoot || res.defaultFolder || res.roots?.find((r) => r.isDefault)?.path || res.roots?.[0]?.path;
+      const target = res.defaultRoot || res.roots?.[0]?.path;
       if (!target) return showSnackbar(`未获取到${defaultDirLabel}`);
       await updateSetting("downloadFolder", target);
       showSnackbar(`已恢复${defaultDirLabel}：${target}`);
@@ -129,6 +129,7 @@ export function CategorySettingsSection({ activeAnchor }: SectionProps) {
   const categories = useAppStore((s) => s.categories);
   const updateSetting = useAppStore((s) => s.updateSetting);
   const showSnackbar = useAppStore((s) => s.showSnackbar);
+  const safeInvoke = useAppStore((s) => s.safeInvoke);
   const [form, setForm] = useState({ name: "", folder: "", exts: "" });
 
   const handleAdd = async () => {
@@ -161,7 +162,7 @@ export function CategorySettingsSection({ activeAnchor }: SectionProps) {
             title={cat.name}
             subtitle={`${cat.folder || "默认路径"}${cat.extensions?.length ? `，${cat.extensions.join(", ")}` : ""}`}
             leading={<Icon name="folder" size={20} />}
-            trailing={<IconButton size="sm" label="删除分类" onClick={() => bridge.invoke("removeCategory", cat.categoryId).catch((e) => showSnackbar(String(e)))}><Icon name="delete" size={18} /></IconButton>}
+            trailing={<IconButton size="sm" label="删除分类" onClick={() => void safeInvoke("removeCategory", cat.categoryId)}><Icon name="delete" size={18} /></IconButton>}
           />
         ))}
       </SettingSection>
@@ -217,7 +218,6 @@ interface UpstreamRuntime {
   isBusy?: boolean; isInstalling?: boolean; progress?: number;
   version?: string; detail?: string; latestVersion?: string; error?: { message?: string; params?: Record<string, unknown> } | null;
 }
-interface Aria2ListenState { status?: string; port?: number; error?: { message?: string; params?: Record<string, unknown> } | null }
 
 export function IdentitySettingsSection({ activeAnchor }: SectionProps) {
   const settings = useAppStore((s) => s.settings);
@@ -320,13 +320,11 @@ export function ServiceSettingsSection({ activeAnchor }: SectionProps) {
   const platform = useAppStore((s) => s.platform);
   const language = useAppStore((s) => s.language);
   const settings = useAppStore((s) => s.settings);
+  const aria2State = useAppStore((s) => s.aria2Rpc);
   const peerLink = useAppStore((s) => s.peerLink);
   const updateSetting = useAppStore((s) => s.updateSetting);
   const showSnackbar = useAppStore((s) => s.showSnackbar);
-  const [aria2State, setAria2State] = useState<Aria2ListenState | null>(null);
   const [showPeerToken, setShowPeerToken] = useState(false);
-
-  useEffect(() => bridge.observe<Aria2ListenState>("aria2Rpc", (s) => s && setAria2State(s)), []);
 
   if (!settings) return <LoadingPlaceholder />;
 
@@ -467,22 +465,19 @@ const DEFAULT_RELEASE_URL = "https://github.com/SaKuraSamui/Ghost-Downloader-for
 export function AboutSettingsSection() {
   const platform = useAppStore((s) => s.platform);
   const connection = useAppStore((s) => s.connection);
+  const version = useAppStore((s) => s.version);
   const update = useAppStore((s) => s.update);
   const showSnackbar = useAppStore((s) => s.showSnackbar);
-  const [health, setHealth] = useState<{ version?: string; engineReady?: boolean } | null>(null);
+  const safeInvoke = useAppStore((s) => s.safeInvoke);
   const [notesOpen, setNotesOpen] = useState(false);
   const [notesLoading, setNotesLoading] = useState(false);
   const [notes, setNotes] = useState<ReleaseNotes | null>(null);
   const [applying, setApplying] = useState(false);
 
-  useEffect(() => {
-    fetch(resolveApiUrl("api/health")).then((r) => r.json()).then((res) => setHealth(res?.data ?? res)).catch(() => {});
-  }, []);
-
   const isDocker = platform === "docker";
   const state = (update?.state || "idle").toLowerCase();
-  const currentVer = update?.currentVersion || health?.version || "4.7.1";
-  const latestVer = update?.latestVersion || update?.version || "";
+  const currentVer = update?.currentVersion || version || "4.7.1";
+  const latestVer = update?.latestVersion || "";
   const progress = Math.max(0, Math.min(100, Math.round(update?.progress ?? 0)));
   const errText = formatTaskError(update?.error);
   const releaseUrl = update?.releaseUrl || (latestVer ? `https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/tag/v${latestVer.replace(/^v/i, "")}` : DEFAULT_RELEASE_URL);
@@ -495,17 +490,12 @@ export function AboutSettingsSection() {
     : state === "available" ? `发现新版本 v${latestVer.replace(/^v/i, "")}`
     : state === "downloading" ? `正在下载 v${latestVer.replace(/^v/i, "")} (${progress}%)`
     : state === "ready" ? `新版本 v${latestVer.replace(/^v/i, "")} 已就绪，重启后生效`
-    : state === "up_to_date" || state === "uptodate" ? `当前已是最新版本 (v${currentVer.replace(/^v/i, "")})`
+    : state === "up_to_date" ? `当前已是最新版本 (v${currentVer.replace(/^v/i, "")})`
     : state === "failed" ? `更新失败${errText ? `，${errText}` : ""}`
     : `当前版本 v${currentVer.replace(/^v/i, "")}`;
 
-  const handleCheck = () => {
-    bridge.invoke("checkUpdate").catch((e) => showSnackbar(e instanceof Error ? e.message : String(e)));
-  };
-
-  const handleDownload = () => {
-    bridge.invoke("downloadUpdate", "app").catch((e) => showSnackbar(e instanceof Error ? e.message : String(e)));
-  };
+  const handleCheck = () => void safeInvoke("checkUpdate");
+  const handleDownload = () => void safeInvoke("downloadUpdate", "app");
 
   const handleApply = async () => {
     if (applying) return;

@@ -31,12 +31,10 @@ export interface PackDetailContext {
 export interface WebPackUi {
   packId: string;
   title: string;
-  searchKeywords?: string[];
   settingsContent?: (props: PackSettingsProps) => ReactNode;
   taskExtra?: (packFields: Record<string, unknown>) => ReactNode;
   detailExtra?: (packFields: Record<string, unknown>, ctx?: PackDetailContext) => ReactNode;
   draftExtra?: (props: PackDraftExtraProps) => ReactNode;
-  editExtra?: (packFields: Record<string, unknown>) => ReactNode;
 }
 
 type FieldDef =
@@ -114,7 +112,6 @@ export const BUILTIN_PACKS: Record<string, WebPackUi> = {
   bt: {
     packId: "bt",
     title: "BitTorrent / 磁力链接",
-    searchKeywords: ["DHT", "LSD", "UTP", "Tracker", "做种", "端口", "连接数", "顺序下载"],
     settingsContent: makeSettings("BitTorrent", [
       { kind: "switch", key: "enableDht", title: "启用 DHT 网络", subtitle: "无 Tracker 节点发现", def: true },
       { kind: "switch", key: "enableLsd", title: "启用本地节点发现 (LSD)", def: true },
@@ -154,7 +151,6 @@ export const BUILTIN_PACKS: Record<string, WebPackUi> = {
   ed2k: {
     packId: "ed2k",
     title: "ED2K / eMule",
-    searchKeywords: ["KAD", "UPnP", "eD2k", "电驴", "做种"],
     settingsContent: makeSettings("ED2K", [
       { kind: "switch", key: "enableKad", title: "启用 KAD 网络", def: true },
       { kind: "switch", key: "enableUpnp", title: "启用 UPnP 端口映射", def: true },
@@ -179,7 +175,6 @@ export const BUILTIN_PACKS: Record<string, WebPackUi> = {
   m3u8: {
     packId: "m3u8",
     title: "M3U8 / 直播录制",
-    searchKeywords: ["M3U8", "HLS", "直播", "合并", "字幕"],
     settingsContent: makeSettings("M3U8 / 直播录制", [
       { kind: "select", key: "outputFormat", title: "输出封装格式", def: "mp4", options: [{ value: "mp4", label: "MP4" }, { value: "mkv", label: "MKV" }] },
       { kind: "select", key: "subtitleFormat", title: "字幕格式", def: "SRT", options: [{ value: "SRT", label: "SRT" }, { value: "VTT", label: "VTT" }] },
@@ -206,7 +201,6 @@ export const BUILTIN_PACKS: Record<string, WebPackUi> = {
   bili: {
     packId: "bili",
     title: "Bilibili",
-    searchKeywords: ["B站", "Bilibili", "Cookie", "画质", "音质", "弹幕", "登录"],
     settingsContent: makeSettings("Bilibili", [
       { kind: "text", key: "userCookie", title: "Cookie (SESSDATA)", subtitle: "用于解锁大会员 4K/杜比画质", isSecret: true, placeholder: "输入 SESSDATA 或完整 Cookie" },
       {
@@ -233,7 +227,6 @@ export const BUILTIN_PACKS: Record<string, WebPackUi> = {
   ytdlp: {
     packId: "ytdlp",
     title: "yt-dlp (视频站点)",
-    searchKeywords: ["YouTube", "yt-dlp", "编码", "元数据", "字幕", "Cookie"],
     settingsContent: makeSettings("yt-dlp", [
       { kind: "text", key: "userCookie", title: "Netscape Cookie", subtitle: "访问会员或年龄受限视频", isSecret: true, placeholder: "粘贴 Netscape 格式 Cookie" },
       {
@@ -257,7 +250,6 @@ export const BUILTIN_PACKS: Record<string, WebPackUi> = {
   github: {
     packId: "github",
     title: "GitHub 加速",
-    searchKeywords: ["GitHub", "镜像", "代理"],
     settingsContent: makeSettings("GitHub", [
       { kind: "switch", key: "enabled", title: "启用 GitHub 下载加速" },
       { kind: "select", key: "selectedSite", title: "镜像站点", def: "https://gh-proxy.com", options: GITHUB_SITE_OPTIONS },
@@ -267,7 +259,6 @@ export const BUILTIN_PACKS: Record<string, WebPackUi> = {
   huggingface: {
     packId: "huggingface",
     title: "HuggingFace",
-    searchKeywords: ["HuggingFace", "Token", "镜像", "模型"],
     settingsContent: makeSettings("HuggingFace", [
       { kind: "switch", key: "isEnabled", title: "启用 HuggingFace 镜像", def: true },
       { kind: "select", key: "selectedSite", title: "镜像站点", def: "https://hf-mirror.com", options: [{ value: "https://hf-mirror.com", label: "hf-mirror.com" }, { value: "__custom__", label: "自定义镜像站" }] },
@@ -278,7 +269,6 @@ export const BUILTIN_PACKS: Record<string, WebPackUi> = {
   arxiv: {
     packId: "arxiv",
     title: "arXiv 论文",
-    searchKeywords: ["arXiv", "LaTeX", "BibTeX"],
     settingsContent: makeSettings("arXiv", [
       { kind: "switch", key: "isEnabled", title: "启用 arXiv 增强", def: true },
       { kind: "switch", key: "shouldDownloadSource", title: "默认下载 LaTeX 源码" },

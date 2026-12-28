@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { bridge } from "../../bridge/client";
 import { useAppStore } from "../../bridge/store";
 import { translate } from "../../i18n";
@@ -26,7 +27,16 @@ export function ReconnectBanner() {
 }
 
 export function GlobalDialogs() {
-  const { platform, language, peerPairRequest, resolvePeerPair, nameConflict, resolveNameConflict } = useAppStore();
+  const { platform, language, peerPairRequest, resolvePeerPair, nameConflict, resolveNameConflict } = useAppStore(
+    useShallow((s) => ({
+      platform: s.platform,
+      language: s.language,
+      peerPairRequest: s.peerPairRequest,
+      resolvePeerPair: s.resolvePeerPair,
+      nameConflict: s.nameConflict,
+      resolveNameConflict: s.resolveNameConflict,
+    }))
+  );
   const [applyToRest, setApplyToRest] = useState(false);
 
   return (

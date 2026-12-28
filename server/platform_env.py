@@ -229,6 +229,8 @@ def isPrivateIp(rawIp: str) -> bool:
 class SlidingWindowLimiter:
     """In-memory per-IP sliding window rate limiter with optional lockout duration."""
 
+    _MAX_TRACKED_KEYS = 1024
+
     def __init__(self, maxAttempts: int, windowSeconds: float, lockSeconds: float = 0.0) -> None:
         self._max = maxAttempts
         self._window = windowSeconds
@@ -236,14 +238,29 @@ class SlidingWindowLimiter:
         self._hits: dict[str, deque[float]] = {}
         self._lockedUntil: dict[str, float] = {}
 
+    def _sweep(self, now: float) -> None:
+        cutoff = now - self._window
+        for k in list(self._hits):
+            dq = self._hits[k]
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if not dq:
+                del self._hits[k]
+        for k in list(self._lockedUntil):
+            if self._lockedUntil[k] <= now:
+                del self._lockedUntil[k]
+
     def _prune(self, key: str, now: float) -> deque[float]:
+        if len(self._hits) > self._MAX_TRACKED_KEYS:
+            self._sweep(now)
         dq = self._hits.get(key)
         if dq is None:
-            dq = deque()
-            self._hits[key] = dq
+            return deque()
         cutoff = now - self._window
         while dq and dq[0] <= cutoff:
             dq.popleft()
+        if not dq:
+            self._hits.pop(key, None)
         return dq
 
     def isBlocked(self, key: str, *, now: float | None = None) -> bool:
@@ -264,8 +281,9 @@ class SlidingWindowLimiter:
         if len(dq) >= self._max:
             if self._lock > 0:
                 self._lockedUntil[key] = t + self._lock
-            dq.clear()
+            self._hits.pop(key, None)
             return True
+        self._hits[key] = dq
         return False
 
     def allow(self, key: str, *, now: float | None = None) -> bool:
@@ -276,6 +294,7 @@ class SlidingWindowLimiter:
         if len(dq) >= self._max:
             return False
         dq.append(t)
+        self._hits[key] = dq
         return True
 
     def reset(self, key: str) -> None:

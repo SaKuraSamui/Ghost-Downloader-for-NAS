@@ -13,7 +13,9 @@ const NEXT_THEME: Record<ThemeMode, ThemeMode> = { system: "light", light: "dark
 const THEME_ICON: Record<ThemeMode, IconName> = { system: "contrast", light: "light_mode", dark: "dark_mode" };
 
 export function LoginView({ resolvedTheme = "dark" }: { resolvedTheme?: ResolvedTheme }) {
-  const { login, themeMode, setThemeMode } = useAppStore();
+  const login = useAppStore((s) => s.login);
+  const themeMode = useAppStore((s) => s.themeMode);
+  const setThemeMode = useAppStore((s) => s.setThemeMode);
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -37,13 +39,8 @@ export function LoginView({ resolvedTheme = "dark" }: { resolvedTheme?: Resolved
     <div className="relative flex items-center justify-center min-h-full w-full p-4 overflow-hidden text-[var(--md-sys-color-on-surface)]">
       <div
         aria-hidden="true"
-        style={{ backgroundImage: `url(${backdropLight})` }}
-        className={`pointer-events-none absolute inset-0 bg-cover bg-center bg-no-repeat transition-opacity duration-300 ${resolvedTheme === "light" ? "opacity-100" : "opacity-0"}`}
-      />
-      <div
-        aria-hidden="true"
-        style={{ backgroundImage: `url(${backdropDark})` }}
-        className={`pointer-events-none absolute inset-0 bg-cover bg-center bg-no-repeat transition-opacity duration-300 ${resolvedTheme === "dark" ? "opacity-100" : "opacity-0"}`}
+        style={{ backgroundImage: `url(${resolvedTheme === "light" ? backdropLight : backdropDark})` }}
+        className="pointer-events-none absolute inset-0 bg-cover bg-center bg-no-repeat"
       />
       <div className="absolute top-4 right-4 z-10">
         <IconButton

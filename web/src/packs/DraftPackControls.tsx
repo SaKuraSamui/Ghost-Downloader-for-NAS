@@ -179,8 +179,7 @@ function ScrubPreviewPopover({ state, preview, loadedImg, loading, error, onRetr
     ctx.drawImage(loadedImg.img, (target.frameIdx % sheet.columns) * cw, Math.floor(target.frameIdx / sheet.columns) * ch, cw, ch, 0, 0, cw, ch);
   }, [preview, target, loadedImg]);
 
-  if (typeof document === "undefined") return null;
-  const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+  const vw = window.innerWidth;
   const cardW = vw < 640 ? 168 : 204;
   const half = cardW / 2;
   const cx = Math.max(half + 12, Math.min(vw - half - 12, state.anchorX));

@@ -1,5 +1,5 @@
 appname                    = com.xychr.ghostdownloader
-version                    = 4.7.1
+version                    = 4.7.3
 display_name               = Ghost Downloader
 desc                       = 多线程多协议下载器，支持 HTTP、FTP、BT、eD2k、m3u8 与站点解析。<br>使用 Ghost Downloader 3 下载引擎，内置网页管理界面与桌面端互联。
 source                     = thirdparty
@@ -14,4 +14,4 @@ desktop_applaunchname      = com.xychr.ghostdownloader.main
 ctl_stop                   = true
 checkport                  = false
 disable_authorization_path = false
-changelog                  = 同步 Ghost Downloader 3 v4.7.1，优化界面文案、错误提示与链接解析响应速度
+changelog                  = 同步 Ghost Downloader 3 v4.7.3，优化后端性能与稳定性

@@ -155,12 +155,15 @@ class NasFilesystem:
             with os.scandir(target) as it:
                 for item in it:
                     try:
-                        resolved = Path(item.path).resolve()
-                        if self._matchingRoot(resolved) is None:
-                            continue
                         isDir = item.is_dir(follow_symlinks=True)
                         if dirsOnly and not isDir:
                             continue
+                        if item.is_symlink():
+                            resolved = Path(item.path).resolve()
+                            if self._matchingRoot(resolved) is None:
+                                continue
+                        else:
+                            resolved = target / item.name
                         st = item.stat(follow_symlinks=True)
                         entries.append({
                             "name": item.name, "path": str(resolved), "isDir": isDir,

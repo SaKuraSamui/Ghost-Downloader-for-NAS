@@ -2,34 +2,34 @@
   "schemaVersion": 1,
   "repo": "SaKuraSamui/Ghost-Downloader-for-NAS",
   "app": {
-    "version": "4.7.1.1",
-    "releaseTag": "v4.7.1.1",
-    "releaseUrl": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/tag/v4.7.1.1",
+    "version": "4.7.3",
+    "releaseTag": "v4.7.3",
+    "releaseUrl": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/tag/v4.7.3",
     "fnos": {
       "online": {
-        "filename": "com.xychr.ghostdownloader-4.7.1-online.fpk",
-        "url": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.1.1/com.xychr.ghostdownloader-4.7.1-online.fpk",
-        "size": 56989148,
-        "sha256": "330b70c4c534195d3a2927ac0a177346f5b8c2a7ee0e45ba3b686bd857e39413"
+        "filename": "com.xychr.ghostdownloader-4.7.3-online.fpk",
+        "url": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.3/com.xychr.ghostdownloader-4.7.3-online.fpk",
+        "size": 56991229,
+        "sha256": "8e8ab7c520ca1b1d3172a8fc17f849224df7dcffab743b9562a23e3ea5a57607"
       },
       "offline": {
-        "filename": "com.xychr.ghostdownloader-4.7.1-offline.fpk",
-        "url": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.1.1/com.xychr.ghostdownloader-4.7.1-offline.fpk",
-        "size": 77579654,
-        "sha256": "c9f681e1cf45624993d7c87fdc00f30a6a829e6bcb83986516d0db10a58b2af1"
+        "filename": "com.xychr.ghostdownloader-4.7.3-offline.fpk",
+        "url": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.3/com.xychr.ghostdownloader-4.7.3-offline.fpk",
+        "size": 77583784,
+        "sha256": "06d91607fd5aa18d27efb80f5a6c2a11d1226265e1ad905bb52d2bcd53f9690e"
       }
     },
     "docker": {
       "image": "ghcr.io/sakurasamui/ghost-downloader-nas:latest",
-      "composeUrl": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.1.1/docker-compose.yml",
+      "composeUrl": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.3/docker-compose.yml",
       "offline": {
         "amd64": {
-          "filename": "ghost-downloader-nas-4.7.1.1-linux-amd64.tar.gz",
-          "url": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.1.1/ghost-downloader-nas-4.7.1.1-linux-amd64.tar.gz"
+          "filename": "ghost-downloader-nas-4.7.3-linux-amd64.tar.gz",
+          "url": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.3/ghost-downloader-nas-4.7.3-linux-amd64.tar.gz"
         },
         "arm64": {
-          "filename": "ghost-downloader-nas-4.7.1.1-linux-arm64.tar.gz",
-          "url": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.1.1/ghost-downloader-nas-4.7.1.1-linux-arm64.tar.gz"
+          "filename": "ghost-downloader-nas-4.7.3-linux-arm64.tar.gz",
+          "url": "https://github.com/SaKuraSamui/Ghost-Downloader-for-NAS/releases/download/v4.7.3/ghost-downloader-nas-4.7.3-linux-arm64.tar.gz"
         }
       }
     }

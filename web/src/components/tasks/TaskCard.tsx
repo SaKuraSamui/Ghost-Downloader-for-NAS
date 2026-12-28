@@ -1,14 +1,15 @@
-import { useState, type MouseEvent } from "react";
+import { memo, useState, type MouseEvent } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { bridge } from "../../bridge/client";
 import type { Category, TaskUiState } from "../../types/bridge";
 import { useAppStore } from "../../bridge/store";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { translate } from "../../i18n";
 import { getPackUi } from "../../packs/registry";
 import { copyToClipboard } from "../../utils/clipboard";
 import { estimateRemaining, formatSizeProgress, formatSpeed, formatTaskError, formatTimestamp } from "../../utils/format";
 import { Dialog } from "../md3/Dialog";
-import { Icon, type IconName } from "../md3/Icon";
+import { getFileIcon, Icon, type IconName } from "../md3/Icon";
 import { Button, IconButton } from "../md3/Button";
 import { WavyProgress } from "../md3/WavyProgress";
 
@@ -18,30 +19,21 @@ export interface TaskCardProps {
   isCategoryEnabled: boolean;
   isSelecting: boolean;
   isSelected: boolean;
-  onSelectClick: (e: MouseEvent) => void;
-  onOpenDetail: () => void;
-  onRequestDelete: () => void;
-  onRequestChecksum: () => void;
+  onSelectClick: (taskId: string, e: MouseEvent) => void;
+  onOpenDetail: (taskId: string) => void;
+  onRequestDelete: (taskId: string) => void;
+  onRequestChecksum: (taskId: string, computed: string[]) => void;
 }
 
-function fileIcon(name: string): IconName {
-  const s = name.toLowerCase();
-  if (/\.(mp4|mkv|avi|mov|webm|flv|ts)$/.test(s)) return "video";
-  if (/\.(mp3|flac|wav|aac|ogg|m4a)$/.test(s)) return "audio";
-  if (/\.(zip|rar|7z|tar|gz|xz|bz2)$/.test(s)) return "archive";
-  if (/\.(png|jpg|jpeg|webp|gif|svg)$/.test(s)) return "image";
-  if (/\.(iso|img|dmg)$/.test(s)) return "disc";
-  return "file";
-}
-
-export function TaskCard({
+export const TaskCard = memo(function TaskCard({
   task, category, isCategoryEnabled, isSelecting, isSelected, onSelectClick, onOpenDetail, onRequestDelete, onRequestChecksum,
 }: TaskCardProps) {
-  const { language, showSnackbar } = useAppStore();
+  const language = useAppStore((s) => s.language);
+  const showSnackbar = useAppStore((s) => s.showSnackbar);
+  const run = useAppStore((s) => s.safeInvoke);
+  const isDesktop = useMediaQuery("(min-width: 768px)");
   const [playingVideo, setPlayingVideo] = useState(false);
   const packUi = getPackUi(task.packId);
-  const run = (method: string, ...args: unknown[]) =>
-    bridge.invoke(method, ...args).catch((e) => showSnackbar(e instanceof Error ? e.message : String(e)));
   const copy = (text: string) => copyToClipboard(text).then((ok) => ok && showSnackbar(translate(language, "copied")));
   const downloadLocal = () => {
     const a = document.createElement("a");
@@ -71,8 +63,8 @@ export function TaskCard({
     : task.statusText || translate(language, isWaiting ? "statusWaiting" : "statusPaused");
 
   const eta = isRunning ? estimateRemaining(task.received, task.fileSize, task.speed) : null;
-  const upSpeed = task.uploadSpeed ?? task.secondarySpeed ?? 0;
-  const canFinish = Boolean(task.canFinish ?? task.canStop);
+  const upSpeed = task.uploadSpeed ?? 0;
+  const canFinish = Boolean(task.canFinish);
   const desktopStatus = isRunning
     ? [task.speed > 0 && formatSpeed(task.speed), eta && `${translate(language, "remaining")} ${eta}`, formatSizeProgress(task.received, task.fileSize), upSpeed > 0 && `↑ ${formatSpeed(upSpeed)}`].filter(Boolean).join("，")
     : `${statusPrimary}，${formatSizeProgress(task.received || task.fileSize, task.fileSize)}${upSpeed > 0 ? `，↑ ${formatSpeed(upSpeed)}` : ""}`;
@@ -93,7 +85,7 @@ export function TaskCard({
   const leadingBtn = (
     <button
       type="button"
-      onClick={(e) => { e.stopPropagation(); onSelectClick(e); }}
+      onClick={(e) => { e.stopPropagation(); onSelectClick(task.id, e); }}
       aria-label={isSelected ? "Deselect" : "Select"}
       className={`w-11 h-11 rounded-[14px] flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
         isSelecting
@@ -101,7 +93,7 @@ export function TaskCard({
           : leadingStyle
       }`}
     >
-      <Icon name={isSelecting ? "check" : isCompleted ? "check" : isFailed ? "error" : fileIcon(task.name)} size={isSelecting ? 20 : 22} />
+      <Icon name={isSelecting ? "check" : isCompleted ? "check" : isFailed ? "error" : getFileIcon(task.name)} size={isSelecting ? 20 : 22} />
     </button>
   );
 
@@ -124,14 +116,14 @@ export function TaskCard({
 
   const menuItems: Array<{ icon: IconName; label: string; onSelect: () => void; danger?: boolean; sep?: boolean }> = [
     ...(canStreamVideo ? [{ icon: "play" as IconName, label: "在线播放", onSelect: () => setPlayingVideo(true) }] : []),
-    { icon: "info", label: "查看详情", onSelect: onOpenDetail },
+    { icon: "info", label: "查看详情", onSelect: () => onOpenDetail(task.id) },
     { icon: "link", label: translate(language, "actionCopyUrl"), onSelect: () => copy(task.url) },
     { icon: "folder_open", label: translate(language, "actionCopyPath"), onSelect: () => copy(task.outputPath || task.outputFolder) },
     ...(canDownloadLocal ? [{ icon: "download" as IconName, label: translate(language, "actionDownloadFile"), onSelect: downloadLocal }] : []),
-    ...(task.hasOutputFile && !task.isOutputFolder ? [{ icon: "fingerprint" as IconName, label: translate(language, "actionChecksum"), onSelect: onRequestChecksum }] : []),
+    ...(task.hasOutputFile && !task.isOutputFolder ? [{ icon: "fingerprint" as IconName, label: translate(language, "actionChecksum"), onSelect: () => onRequestChecksum(task.id, Object.keys(task.checksums || {})) }] : []),
     ...(task.status === "WAITING" || task.status === "PAUSED" ? [{ icon: "vertical_align_top" as IconName, label: translate(language, "actionMoveToFront"), onSelect: () => run("moveToFront", [task.id]) }] : []),
     { icon: "refresh", label: translate(language, "actionRedownload"), onSelect: () => run("redownload", task.id) },
-    { icon: "delete", label: translate(language, "actionDelete"), onSelect: onRequestDelete, danger: true, sep: true },
+    { icon: "delete", label: translate(language, "actionDelete"), onSelect: () => onRequestDelete(task.id), danger: true, sep: true },
   ];
 
   const moreMenu = (
@@ -156,66 +148,68 @@ export function TaskCard({
 
   return (
     <div
-      onClick={(e) => (isSelecting || e.shiftKey || e.ctrlKey || e.metaKey ? onSelectClick(e) : onOpenDetail())}
+      onClick={(e) => (isSelecting || e.shiftKey || e.ctrlKey || e.metaKey ? onSelectClick(task.id, e) : onOpenDetail(task.id))}
       className={`group rounded-[20px] transition-colors duration-150 cursor-pointer select-none ${isSelected ? "bg-[var(--md-sys-color-secondary-container)]" : "bg-[var(--md-sys-color-surface-container-low)] hover:bg-[var(--md-sys-color-surface-container)]"}`}
     >
-      {/* Mobile Android MD3 Expressive Card (<768px) */}
-      <div className="md:hidden p-4 space-y-2.5">
-        <div className="flex items-start gap-3">
+      {!isDesktop ? (
+        /* Mobile Android MD3 Expressive Card (<768px) */
+        <div className="p-4 space-y-2.5">
+          <div className="flex items-start gap-3">
+            {leadingBtn}
+            <div className="flex-1 min-w-0">
+              <span className="text-[15px] font-medium text-[var(--md-sys-color-on-surface)] line-clamp-2 leading-snug break-all">{task.name || task.url || task.id}</span>
+              <div className="flex items-center justify-between gap-2 mt-1 text-xs tabular-nums">
+                <span className={`truncate ${isFailed ? "text-[var(--md-sys-color-error)]" : "text-[var(--md-sys-color-on-surface-variant)]"}`}>{statusPrimary}</span>
+                {isRunning && (
+                  <div className="flex items-center gap-2 shrink-0 text-[var(--md-sys-color-primary)] font-medium">
+                    {task.speed > 0 && <span>{formatSpeed(task.speed)}</span>}
+                    {task.progress > 0 && <span>{Math.round(task.progress)}%</span>}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+          {showProgress && <WavyProgress progress={task.checksumProgress ?? task.progress} status={task.checksumProgress != null ? "RUNNING" : task.status} indeterminate={isIndeterminate} />}
+          <div className="flex items-center justify-between gap-2 text-xs text-[var(--md-sys-color-on-surface-variant)] tabular-nums">
+            <span className="truncate">{formatSizeProgress(task.received, task.fileSize)}{eta ? `，${translate(language, "remaining")} ${eta}` : ""}{upSpeed > 0 ? `，↑ ${formatSpeed(upSpeed)}` : ""}</span>
+            <div className="flex items-center gap-1.5 shrink-0">{badges}</div>
+          </div>
+          {packExtraNode}
+          {!isSelecting && (
+            <div className="flex items-center justify-between gap-2 pt-1" onClick={(e) => e.stopPropagation()}>
+              <div className="flex items-center gap-2">
+                <Button variant="tonal" size="md" icon={<Icon name={mainAction.icon} size={18} />} onClick={mainAction.run} className="min-h-[40px]">{mainAction.label}</Button>
+                {canStreamVideo && <Button variant="outlined" size="md" icon={<Icon name="play" size={18} />} onClick={() => setPlayingVideo(true)} className="min-h-[40px]">在线播放</Button>}
+              </div>
+              {moreMenu}
+            </div>
+          )}
+        </div>
+      ) : (
+        /* Desktop Horizontal Card (>=768px) */
+        <div className="flex items-center gap-3.5 px-4 py-3">
           {leadingBtn}
           <div className="flex-1 min-w-0">
-            <span className="text-[15px] font-medium text-[var(--md-sys-color-on-surface)] line-clamp-2 leading-snug break-all">{task.name || task.url || task.id}</span>
-            <div className="flex items-center justify-between gap-2 mt-1 text-xs tabular-nums">
-              <span className={`truncate ${isFailed ? "text-[var(--md-sys-color-error)]" : "text-[var(--md-sys-color-on-surface-variant)]"}`}>{statusPrimary}</span>
-              {isRunning && (
-                <div className="flex items-center gap-2 shrink-0 text-[var(--md-sys-color-primary)] font-medium">
-                  {task.speed > 0 && <span>{formatSpeed(task.speed)}</span>}
-                  {task.progress > 0 && <span>{Math.round(task.progress)}%</span>}
-                </div>
-              )}
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-sm font-medium text-[var(--md-sys-color-on-surface)] truncate">{task.name || task.url || task.id}</span>
+              {badges}
             </div>
+            <div className={`text-xs truncate mt-0.5 tabular-nums ${isFailed ? "text-[var(--md-sys-color-error)]" : "text-[var(--md-sys-color-on-surface-variant)]"}`}>{desktopStatus}</div>
+            {showProgress && <WavyProgress className="mt-2" progress={task.checksumProgress ?? task.progress} status={task.checksumProgress != null ? "RUNNING" : task.status} indeterminate={isIndeterminate} />}
+            {packExtraNode}
           </div>
-        </div>
-        {showProgress && <WavyProgress progress={task.checksumProgress ?? task.progress} status={task.checksumProgress != null ? "RUNNING" : task.status} indeterminate={isIndeterminate} />}
-        <div className="flex items-center justify-between gap-2 text-xs text-[var(--md-sys-color-on-surface-variant)] tabular-nums">
-          <span className="truncate">{formatSizeProgress(task.received, task.fileSize)}{eta ? `，${translate(language, "remaining")} ${eta}` : ""}{upSpeed > 0 ? `，↑ ${formatSpeed(upSpeed)}` : ""}</span>
-          <div className="flex items-center gap-1.5 shrink-0">{badges}</div>
-        </div>
-        {packExtraNode}
-        {!isSelecting && (
-          <div className="flex items-center justify-between gap-2 pt-1" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center gap-2">
-              <Button variant="tonal" size="md" icon={<Icon name={mainAction.icon} size={18} />} onClick={mainAction.run} className="min-h-[40px]">{mainAction.label}</Button>
-              {canStreamVideo && <Button variant="outlined" size="md" icon={<Icon name="play" size={18} />} onClick={() => setPlayingVideo(true)} className="min-h-[40px]">在线播放</Button>}
+          {!isSelecting && (
+            <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+              {(!isCompleted || task.canSeed || task.isSeeding) && <IconButton variant={isActive || task.isSeeding ? "filled" : "tonal"} label={mainAction.label} onClick={mainAction.run}><Icon name={mainAction.icon} size={20} /></IconButton>}
+              {canStreamVideo && <IconButton variant="tonal" label="在线播放" onClick={() => setPlayingVideo(true)}><Icon name="play" size={19} /></IconButton>}
+              {canDownloadLocal && <IconButton label={translate(language, "actionDownloadFile")} onClick={downloadLocal}><Icon name="download" size={19} /></IconButton>}
+              <IconButton label={translate(language, "actionCopyPath")} onClick={() => copy(task.outputPath || task.outputFolder)}><Icon name="folder_open" size={19} /></IconButton>
+              <IconButton label={translate(language, "actionDelete")} onClick={() => onRequestDelete(task.id)}><Icon name="delete" size={19} /></IconButton>
+              {moreMenu}
             </div>
-            {moreMenu}
-          </div>
-        )}
-      </div>
-
-      {/* Desktop Horizontal Card (>=768px) */}
-      <div className="hidden md:flex items-center gap-3.5 px-4 py-3">
-        {leadingBtn}
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-sm font-medium text-[var(--md-sys-color-on-surface)] truncate">{task.name || task.url || task.id}</span>
-            {badges}
-          </div>
-          <div className={`text-xs truncate mt-0.5 tabular-nums ${isFailed ? "text-[var(--md-sys-color-error)]" : "text-[var(--md-sys-color-on-surface-variant)]"}`}>{desktopStatus}</div>
-          {showProgress && <WavyProgress className="mt-2" progress={task.checksumProgress ?? task.progress} status={task.checksumProgress != null ? "RUNNING" : task.status} indeterminate={isIndeterminate} />}
-          {packExtraNode}
+          )}
         </div>
-        {!isSelecting && (
-          <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-            {(!isCompleted || task.canSeed || task.isSeeding) && <IconButton variant={isActive || task.isSeeding ? "filled" : "tonal"} label={mainAction.label} onClick={mainAction.run}><Icon name={mainAction.icon} size={20} /></IconButton>}
-            {canStreamVideo && <IconButton variant="tonal" label="在线播放" onClick={() => setPlayingVideo(true)}><Icon name="play" size={19} /></IconButton>}
-            {canDownloadLocal && <IconButton label={translate(language, "actionDownloadFile")} onClick={downloadLocal}><Icon name="download" size={19} /></IconButton>}
-            <IconButton label={translate(language, "actionCopyPath")} onClick={() => copy(task.outputPath || task.outputFolder)}><Icon name="folder_open" size={19} /></IconButton>
-            <IconButton label={translate(language, "actionDelete")} onClick={onRequestDelete}><Icon name="delete" size={19} /></IconButton>
-            {moreMenu}
-          </div>
-        )}
-      </div>
+      )}
 
       {playingVideo && (
         <div onClick={(e) => e.stopPropagation()}>
@@ -234,4 +228,4 @@ export function TaskCard({
       )}
     </div>
   );
-}
+});

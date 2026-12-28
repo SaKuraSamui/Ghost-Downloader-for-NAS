@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import logoUrl from "./assets/logo.png";
 import backdropLight from "./assets/backdrop-light.jpg";
 import backdropDark from "./assets/backdrop-dark.jpg";
-import { useAppStore } from "./bridge/store";
+import { useAppStore, type AppStore } from "./bridge/store";
 import { translate } from "./i18n";
 import type { ThemeMode } from "./types/bridge";
 import { formatSpeed } from "./utils/format";
@@ -24,13 +25,38 @@ const THEME_LABEL: Record<ThemeMode, "themeSystem" | "themeLight" | "themeDark">
   dark: "themeDark",
 };
 
+const selectActiveSpeed = (s: AppStore) =>
+  s.tasks.reduce((sum, t) => sum + (t.status === "RUNNING" ? t.speed || 0 : 0), 0);
+
+const selectTaskBadge = (s: AppStore): number | undefined => {
+  let active = 0;
+  for (const t of s.tasks) {
+    if (t.status === "RUNNING" || t.status === "WAITING") active++;
+  }
+  return active || s.draft.items.length || undefined;
+};
+
 export function App() {
   const {
     initBridge, platform, uiMode, authRequired, authenticated, healthReady, logout,
-    activeTab, setActiveTab, themeMode, setThemeMode, language, connection,
-    draftModalOpen, setDraftModalOpen, tasks,
-  } = useAppStore();
-  const draftCount = useAppStore((s) => s.draft.items.length);
+    activeTab, setActiveTab, themeMode, setThemeMode, language,
+    draftModalOpen, setDraftModalOpen,
+  } = useAppStore(useShallow((s) => ({
+    initBridge: s.initBridge,
+    platform: s.platform,
+    uiMode: s.uiMode,
+    authRequired: s.authRequired,
+    authenticated: s.authenticated,
+    healthReady: s.healthReady,
+    logout: s.logout,
+    activeTab: s.activeTab,
+    setActiveTab: s.setActiveTab,
+    themeMode: s.themeMode,
+    setThemeMode: s.setThemeMode,
+    language: s.language,
+    draftModalOpen: s.draftModalOpen,
+    setDraftModalOpen: s.setDraftModalOpen,
+  })));
   const [initialDraftUrls, setInitialDraftUrls] = useState<string | undefined>();
   const [isSelectingTasks, setIsSelectingTasks] = useState(false);
   const [inSettingsSubPage, setInSettingsSubPage] = useState(false);
@@ -39,7 +65,7 @@ export function App() {
       const saved = localStorage.getItem("gd.pref.drawerCollapsed");
       if (saved === "1" || saved === "0") return saved === "1";
     } catch { /* ignore */ }
-    return typeof window !== "undefined" ? window.innerWidth < 1024 : false;
+    return window.innerWidth < 1024;
   });
   const [dockerLayoutMode, setDockerLayoutMode] = useState<"windowed" | "fullscreen">(() => {
     try {
@@ -49,16 +75,6 @@ export function App() {
     return "windowed";
   });
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>("dark");
-  const [viewport, setViewport] = useState(() => ({
-    w: typeof window !== "undefined" ? window.innerWidth : 1440,
-    h: typeof window !== "undefined" ? window.innerHeight : 900,
-  }));
-
-  useEffect(() => {
-    const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
-    window.addEventListener("resize", onResize, { passive: true });
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
 
   useEffect(() => initBridge(), [initBridge]);
   useEffect(() => subscribeResolvedTheme(themeMode, (resolved) => {
@@ -68,21 +84,12 @@ export function App() {
     document.documentElement.style.colorScheme = resolved;
   }), [themeMode]);
 
-  const activeSpeed = useMemo(
-    () => tasks.reduce((s, t) => s + (t.status === "RUNNING" ? t.speed || 0 : 0), 0),
-    [tasks]
-  );
-  const activeCount = useMemo(
-    () => tasks.filter((t) => t.status === "RUNNING" || t.status === "WAITING").length,
-    [tasks]
-  );
-
   const isDocker = platform === "docker" || uiMode === "standalone";
 
-  useEffect(() => {
-    if (!isDocker) return;
-    document.title = activeSpeed > 0 ? `↓ ${formatSpeed(activeSpeed)} - Ghost Downloader` : "Ghost Downloader";
-  }, [isDocker, activeSpeed]);
+  const openDraft = useCallback((urls?: string) => {
+    setInitialDraftUrls(urls);
+    setDraftModalOpen(true);
+  }, [setDraftModalOpen]);
 
   const toggleDrawer = () => {
     setDrawerCollapsed((prev) => {
@@ -109,48 +116,32 @@ export function App() {
     );
   }
 
-  const openDraft = (urls?: string) => { setInitialDraftUrls(urls); setDraftModalOpen(true); };
-  const connDot = connection === "connected" ? "bg-emerald-500" : connection === "reconnecting" ? "bg-amber-500 animate-pulse" : "bg-[var(--md-sys-color-error)]";
-  const taskBadge = activeCount || draftCount || undefined;
   const themeLabel = translate(language, THEME_LABEL[themeMode]);
-  const isDesktop = viewport.w >= 1024;
-  const useInsetShell = isDocker && isDesktop;
-  const isWindowed = useInsetShell && dockerLayoutMode === "windowed";
-  const padX = isWindowed ? Math.max(24, Math.round((viewport.w - Math.min(viewport.w * 0.92, 1380)) / 2)) : 0;
-  const padY = isWindowed ? Math.max(20, Math.round((viewport.h - Math.min(viewport.h * 0.88, 860)) / 2)) : 0;
-  const shellStyle = useInsetShell
-    ? { top: `${padY}px`, right: `${padX}px`, bottom: `${padY}px`, left: `${padX}px`, borderRadius: isWindowed ? "20px" : "0px" }
-    : undefined;
+  const isWindowed = dockerLayoutMode === "windowed";
+  const shellClass = isDocker
+    ? `absolute inset-0 z-10 overflow-hidden transition-[top,right,bottom,left,border-radius,box-shadow] duration-300 ease-[cubic-bezier(0.2,0,0,1)] ${
+        isWindowed
+          ? `lg:inset-x-[max(24px,calc((100vw_-_min(92vw,1380px))/2))] lg:inset-y-[max(20px,calc((100dvh_-_min(88dvh,860px))/2))] lg:rounded-[20px] ${
+              resolvedTheme === "dark"
+                ? "lg:ring-1 lg:ring-white/12 lg:shadow-[0_24px_64px_rgba(0,0,0,0.58),0_6px_20px_rgba(0,0,0,0.38)]"
+                : "lg:ring-1 lg:ring-black/8 lg:shadow-[0_24px_64px_rgba(15,23,42,0.18),0_6px_20px_rgba(15,23,42,0.10)]"
+            }`
+          : "lg:rounded-none shadow-none"
+      }`
+    : "h-full w-full";
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden">
-      {useInsetShell && (
-        <>
-          <div
-            aria-hidden="true"
-            style={{ backgroundImage: `url(${backdropLight})` }}
-            className={`pointer-events-none absolute inset-0 bg-cover bg-center bg-no-repeat transition-opacity duration-300 ${resolvedTheme === "light" ? "opacity-100" : "opacity-0"}`}
-          />
-          <div
-            aria-hidden="true"
-            style={{ backgroundImage: `url(${backdropDark})` }}
-            className={`pointer-events-none absolute inset-0 bg-cover bg-center bg-no-repeat transition-opacity duration-300 ${resolvedTheme === "dark" ? "opacity-100" : "opacity-0"}`}
-          />
-        </>
+      <DocumentTitleSync isDocker={isDocker} />
+      {isDocker && (
+        <div
+          aria-hidden="true"
+          style={{ backgroundImage: `url(${resolvedTheme === "light" ? backdropLight : backdropDark})` }}
+          className="hidden lg:block pointer-events-none absolute inset-0 bg-cover bg-center bg-no-repeat"
+        />
       )}
       <div
-        style={shellStyle}
-        className={`flex flex-col bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-on-surface)] ${
-          useInsetShell
-            ? `absolute z-10 overflow-hidden transition-[top,right,bottom,left,border-radius,box-shadow] duration-300 ease-[cubic-bezier(0.2,0,0,1)] ${
-                isWindowed
-                  ? resolvedTheme === "dark"
-                    ? "ring-1 ring-white/12 shadow-[0_24px_64px_rgba(0,0,0,0.58),0_6px_20px_rgba(0,0,0,0.38)]"
-                    : "ring-1 ring-black/8 shadow-[0_24px_64px_rgba(15,23,42,0.18),0_6px_20px_rgba(15,23,42,0.10)]"
-                  : "shadow-none"
-              }`
-            : "h-full w-full"
-        }`}
+        className={`flex flex-col bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-on-surface)] ${shellClass}`}
       >
         <ReconnectBanner />
         <div className="flex flex-1 min-h-0 overflow-hidden">
@@ -218,7 +209,7 @@ export function App() {
 
             {/* Primary Nav */}
             <div className="flex flex-col gap-1.5 w-full">
-              <DrawerNavItem icon="download" label={translate(language, "navTasks")} active={activeTab === "tasks"} badge={taskBadge} collapsed={drawerCollapsed} onClick={() => setActiveTab("tasks")} />
+              <TasksDrawerNavItem label={translate(language, "navTasks")} active={activeTab === "tasks"} collapsed={drawerCollapsed} onClick={() => setActiveTab("tasks")} />
               <DrawerNavItem icon="settings" label={translate(language, "navSettings")} active={activeTab === "settings"} collapsed={drawerCollapsed} onClick={() => setActiveTab("settings")} />
             </div>
 
@@ -226,19 +217,7 @@ export function App() {
 
             {/* Bottom status + Docker-only layout/theme/logout controls */}
             <div className={`flex flex-col gap-2 w-full pt-3 border-t border-[var(--md-sys-color-outline-variant)]/30 ${drawerCollapsed ? "items-center" : "items-stretch"}`}>
-              <div
-                title={translate(language, connection === "connected" ? "connected" : "offline")}
-                className={`flex items-center gap-2 rounded-[12px] px-2.5 py-2 bg-[var(--md-sys-color-surface)]/70 text-xs ${drawerCollapsed ? "justify-center" : "justify-between"}`}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${connDot}`} />
-                  {!drawerCollapsed && (
-                    <span className="truncate text-[var(--md-sys-color-on-surface-variant)]">
-                      {activeSpeed > 0 ? formatSpeed(activeSpeed) : translate(language, connection === "connected" ? "connected" : "offline")}
-                    </span>
-                  )}
-                </div>
-              </div>
+              <SidebarStatusPill collapsed={drawerCollapsed} />
 
               {isDocker && (
                 <>
@@ -295,7 +274,7 @@ export function App() {
               </div>
             )}
             <nav className="flex items-center justify-around min-h-[68px] bg-[var(--md-sys-color-surface-container-low)] border-t border-[var(--md-sys-color-outline-variant)]/35 px-4 pt-2" style={{ paddingBottom: "max(0.625rem, env(safe-area-inset-bottom))" }}>
-              <NavItem mobile icon="download" label={translate(language, "navTasks")} active={activeTab === "tasks"} badge={taskBadge} onClick={() => setActiveTab("tasks")} />
+              <TasksMobileNavItem label={translate(language, "navTasks")} active={activeTab === "tasks"} onClick={() => setActiveTab("tasks")} />
               <NavItem mobile icon="settings" label={translate(language, "navSettings")} active={activeTab === "settings"} onClick={() => setActiveTab("settings")} />
             </nav>
           </div>
@@ -307,6 +286,51 @@ export function App() {
       </div>
     </div>
   );
+}
+
+function DocumentTitleSync({ isDocker }: { isDocker: boolean }) {
+  const activeSpeed = useAppStore(selectActiveSpeed);
+  useEffect(() => {
+    if (!isDocker) return;
+    document.title = activeSpeed > 0 ? `↓ ${formatSpeed(activeSpeed)} - Ghost Downloader` : "Ghost Downloader";
+  }, [isDocker, activeSpeed]);
+  return null;
+}
+
+function SidebarStatusPill({ collapsed }: { collapsed: boolean }) {
+  const activeSpeed = useAppStore(selectActiveSpeed);
+  const connection = useAppStore((s) => s.connection);
+  const language = useAppStore((s) => s.language);
+  const connDot = connection === "connected" ? "bg-emerald-500" : connection === "reconnecting" ? "bg-amber-500 animate-pulse" : "bg-[var(--md-sys-color-error)]";
+  return (
+    <div
+      title={translate(language, connection === "connected" ? "connected" : "offline")}
+      className={`flex items-center gap-2 rounded-[12px] px-2.5 py-2 bg-[var(--md-sys-color-surface)]/70 text-xs ${collapsed ? "justify-center" : "justify-between"}`}
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${connDot}`} />
+        {!collapsed && (
+          <span className="truncate text-[var(--md-sys-color-on-surface-variant)]">
+            {activeSpeed > 0 ? formatSpeed(activeSpeed) : translate(language, connection === "connected" ? "connected" : "offline")}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TasksDrawerNavItem({ label, active, collapsed, onClick }: {
+  label: string; active: boolean; collapsed: boolean; onClick: () => void;
+}) {
+  const badge = useAppStore(selectTaskBadge);
+  return <DrawerNavItem icon="download" label={label} active={active} badge={badge} collapsed={collapsed} onClick={onClick} />;
+}
+
+function TasksMobileNavItem({ label, active, onClick }: {
+  label: string; active: boolean; onClick: () => void;
+}) {
+  const badge = useAppStore(selectTaskBadge);
+  return <NavItem mobile icon="download" label={label} active={active} badge={badge} onClick={onClick} />;
 }
 
 function DrawerNavItem({ icon, label, active, badge, collapsed, onClick }: {

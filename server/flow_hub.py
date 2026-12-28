@@ -25,7 +25,7 @@ class FlowHub:
         self._stateFrames: dict[str, str] = {}
         self._clients: set[WsClient] = set()
         self._sendTimeout, self._progressInterval = sendTimeout, progressInterval
-        self._pendingProgress: str | None = None
+        self._pendingProgress: bool = False
         self._progressTimer: asyncio.TimerHandle | None = None
         self._bgTasks: set[asyncio.Task] = set()
 
@@ -34,20 +34,33 @@ class FlowHub:
     def snapshot(self) -> dict[str, Any]: return dict(self._stateCache)
     def getState(self, key: str) -> Any: return self._stateCache.get(key)
 
+    def _frameFor(self, key: str) -> str | None:
+        if key not in self._stateCache:
+            return None
+        frame = self._stateFrames.get(key)
+        if frame is None:
+            frame = json.dumps({"type": "state", "key": key, "data": self._stateCache[key]}, ensure_ascii=False)
+            self._stateFrames[key] = frame
+        return frame
+
     def setState(self, key: str, value: Any) -> None:
         data = _decode(value)
         self._stateCache[key] = data
-        frame = json.dumps({"type": "state", "key": key, "data": data}, ensure_ascii=False)
-        self._stateFrames[key] = frame
+        self._stateFrames.pop(key, None)
+        if not self._clients:
+            return
         if key == "taskProgress" and self._progressInterval > 0:
-            self._pendingProgress = frame
+            self._pendingProgress = True
             if self._progressTimer is None:
                 try: self._progressTimer = asyncio.get_running_loop().call_later(self._progressInterval, self._flushProgress)
-                except RuntimeError: self._pendingProgress = None
+                except RuntimeError: self._pendingProgress = False
             return
-        self._broadcast(frame)
+        if (frame := self._frameFor(key)) is not None:
+            self._broadcast(frame)
 
     def sendEvent(self, key: str, value: Any) -> None:
+        if not self._clients:
+            return
         self._broadcast(json.dumps({"type": "event", "key": key, "data": _decode(value)}, ensure_ascii=False))
 
     async def register(self, ws: WsClient, replay: bool = True) -> None:
@@ -57,12 +70,13 @@ class FlowHub:
     def unregister(self, ws: WsClient) -> None: self._clients.discard(ws)
 
     async def replayTo(self, ws: WsClient, keys: list[str] | None = None) -> None:
-        for key in (keys if keys is not None else list(self._stateFrames)):
-            if (frame := self._stateFrames.get(key)) is not None and not await self._sendOne(ws, frame):
+        for key in (keys if keys is not None else list(self._stateCache)):
+            if (frame := self._frameFor(key)) is not None and not await self._sendOne(ws, frame):
                 return
 
     async def closeAll(self) -> None:
         if self._progressTimer: self._progressTimer.cancel(); self._progressTimer = None
+        self._pendingProgress = False
         for task in list(self._bgTasks): task.cancel()
         self._bgTasks.clear()
         clients, self._clients = list(self._clients), set()
@@ -73,8 +87,13 @@ class FlowHub:
 
     def _flushProgress(self) -> None:
         self._progressTimer = None
-        frame, self._pendingProgress = self._pendingProgress, None
-        if frame is not None: self._broadcast(frame)
+        if not self._pendingProgress:
+            return
+        self._pendingProgress = False
+        if not self._clients:
+            return
+        if (frame := self._frameFor("taskProgress")) is not None:
+            self._broadcast(frame)
 
     def _broadcast(self, frame: str) -> None:
         if not self._clients: return

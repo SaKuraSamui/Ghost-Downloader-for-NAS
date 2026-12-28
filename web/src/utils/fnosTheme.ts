@@ -12,13 +12,11 @@ function parseTheme(raw: unknown): ResolvedTheme | null {
 }
 
 function detectFromUrl(): ResolvedTheme | null {
-  try {
-    const p = new URLSearchParams(window.location.search);
-    for (const k of ["theme", "mode", "colorScheme", "color_scheme", "dark"]) {
-      const r = parseTheme(p.get(k));
-      if (r) return r;
-    }
-  } catch { /* ignore */ }
+  const p = new URLSearchParams(window.location.search);
+  for (const k of ["theme", "mode", "colorScheme", "color_scheme", "dark"]) {
+    const r = parseTheme(p.get(k));
+    if (r) return r;
+  }
   return null;
 }
 
@@ -65,10 +63,14 @@ function detectFromParent(): ResolvedTheme | null {
 
 export function subscribeResolvedTheme(mode: ThemeMode, onChange: (r: ResolvedTheme) => void): () => void {
   if (mode === "light" || mode === "dark") { onChange(mode); return () => {}; }
+  const isEmbedded = Boolean(window.parent && window.parent !== window);
   let msgTheme: ResolvedTheme | null = null;
   const mq = window.matchMedia("(prefers-color-scheme: dark)");
-  const emit = () => onChange(detectFromUrl() ?? msgTheme ?? detectFromParent() ?? (mq.matches ? "dark" : "light"));
+  const emit = () => onChange(detectFromUrl() ?? msgTheme ?? (isEmbedded ? detectFromParent() : null) ?? (mq.matches ? "dark" : "light"));
   emit();
+
+  mq.addEventListener("change", emit);
+  if (!isEmbedded) return () => mq.removeEventListener("change", emit);
 
   const onMessage = (ev: MessageEvent) => {
     if (ev.origin && window.location.origin && ev.origin !== "null" && ev.origin !== window.location.origin) return;
@@ -81,21 +83,18 @@ export function subscribeResolvedTheme(mode: ThemeMode, onChange: (r: ResolvedTh
     if (t && (!typeStr || /theme|color|appearance|dark/.test(typeStr))) { msgTheme = t; emit(); }
   };
 
-  mq.addEventListener("change", emit);
   window.addEventListener("message", onMessage);
 
   let observer: MutationObserver | null = null;
   let parentWin: Window | null = null;
   try {
-    if (window.parent && window.parent !== window) {
-      const doc = window.parent.document;
-      parentWin = window.parent;
-      observer = new MutationObserver(emit);
-      const opts = { attributes: true, attributeFilter: ["class", "data-theme", "theme", "data-color-scheme", "data-mode", "style"] };
-      observer.observe(doc.documentElement, opts);
-      if (doc.body) observer.observe(doc.body, opts);
-      parentWin.addEventListener("storage", emit);
-    }
+    const doc = window.parent.document;
+    parentWin = window.parent;
+    observer = new MutationObserver(emit);
+    const opts = { attributes: true, attributeFilter: ["class", "data-theme", "theme", "data-color-scheme", "data-mode", "style"] };
+    observer.observe(doc.documentElement, opts);
+    if (doc.body) observer.observe(doc.body, opts);
+    parentWin.addEventListener("storage", emit);
   } catch { /* cross-origin */ }
 
   return () => {

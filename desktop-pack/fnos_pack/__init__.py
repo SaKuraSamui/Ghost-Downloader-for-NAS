@@ -8,6 +8,7 @@ from .client import (
     NasRpcError,
     detectLocalPlayers,
     discoverServers,
+    invalidateLocalPlayersCache,
     launchExternalPlayer,
 )
 from .config import FnosConfig, ServerProfile
@@ -26,5 +27,6 @@ __all__ = [
     "ServerProfile",
     "detectLocalPlayers",
     "discoverServers",
+    "invalidateLocalPlayersCache",
     "launchExternalPlayer",
 ]

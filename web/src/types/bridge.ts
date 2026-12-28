@@ -25,7 +25,7 @@ export interface TaskUiState {
   fileSize: number; fileCount: number; createdAt: number; completedAt: number;
   queueOrder?: number | null; error?: TaskError | null;
   progressMode: "determinate" | "indeterminate" | "hidden" | string;
-  statusText: string; uploadSpeed?: number; secondarySpeed?: number; canFinish?: boolean; canStop?: boolean; canSeed: boolean;
+  statusText: string; uploadSpeed?: number; canFinish?: boolean; canSeed: boolean;
   isSeeding: boolean; fileSelectKind: string; canSelectFiles: boolean;
   packFields: Record<string, unknown>; packDetail?: Record<string, unknown>; checksums: Record<string, string>;
   checksumProgress?: number | null;
@@ -50,6 +50,8 @@ export interface DraftItem {
   categoryId: string; outputFolder: string; fileSize: number; files: DraftFile[];
   error?: TaskError | null; canRenameFiles: boolean; canEdit: boolean;
   packId: string; packFields: Record<string, unknown>;
+  probingKinds?: string[];
+  probeErrors?: Record<string, { message?: string; params?: Record<string, unknown> }>;
 }
 export interface DraftProjection { items: DraftItem[]; outputFolder: string; subworkerCount: number; }
 
@@ -59,9 +61,9 @@ export interface Settings extends Record<string, unknown> {
   shouldUseSystemDns: boolean; isSpeedLimitEnabled: boolean;
   speedLimitation: number; shouldDeleteFilesOnRemove: boolean; shouldVerifySsl: boolean;
   proxyServer: string; recentCustomProxy: string; isAria2RpcEnabled: boolean; aria2RpcPort: number;
-  aria2RpcToken: string; aria2RpcEmulateFingerprint: boolean;
+  aria2RpcToken: string;
   isPeerLinkEnabled?: boolean; peerLinkPort?: number; peerLinkToken?: string;
-  isCategoryEnabled: boolean; hasCompletedOobe: boolean; shouldCheckUpdateAtStartup: boolean;
+  isCategoryEnabled: boolean;
 }
 
 export interface SettingRange { min: number; max: number; }
@@ -108,17 +110,13 @@ export interface PackDiscoveryEntry {
   packId: string; name?: string; version?: string; description?: string;
   configClass?: string; uiClass?: string; enabled?: boolean; schema?: PackSchemaField[];
 }
-export interface RuntimeInfo {
-  id: string; name: string; version?: string; installed: boolean;
-  path?: string; status?: string; canInstall?: boolean;
-}
 
 export interface NasFsRoot {
   path: string; name?: string; label?: string; source?: "share" | "authorized" | "mount";
   isDefault?: boolean; exists?: boolean; writable?: boolean;
   freeBytes?: number | null; totalBytes?: number | null;
 }
-export interface NasFsRootsResponse { roots: NasFsRoot[]; defaultRoot?: string; defaultFolder?: string; }
+export interface NasFsRootsResponse { roots: NasFsRoot[]; defaultRoot?: string; }
 export interface NasFsEntry {
   name: string; path: string; isDir: boolean; size?: number; mtime?: number; modifiedAt?: number;
 }

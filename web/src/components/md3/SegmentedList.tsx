@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Switch } from "./Switch";
-import { Slider } from "./Slider";
 import { Select } from "./Select";
 import { Icon } from "./Icon";
 
@@ -116,25 +115,6 @@ export function SelectSettingRow({ value, options, onChange, ...meta }: RowMeta 
       {...meta}
       trailing={<Select size="sm" value={value} options={options} onChange={onChange} />}
     />
-  );
-}
-
-export function SliderSettingRow({ title, subtitle, value, min, max, valueText, onCommit, activeAnchor }: {
-  title: string; subtitle?: string; value: number; min: number; max: number; valueText?: (v: number) => string; onCommit: (v: number) => void; activeAnchor?: string | null;
-}) {
-  const [dragging, setDragging] = useSyncedDraft(value);
-  const { ref, matched } = useAnchorHighlight(title, activeAnchor);
-  return (
-    <div ref={ref} className={`px-4 py-3.5 bg-[var(--md-sys-color-surface-container-low)] ${matched ? "md3-anchor-highlight" : ""}`}>
-      <div className="flex items-center justify-between gap-2 mb-1.5">
-        <div>
-          <div className="text-sm font-medium text-[var(--md-sys-color-on-surface)]">{title}</div>
-          {subtitle && <div className="text-xs text-[var(--md-sys-color-on-surface-variant)]">{subtitle}</div>}
-        </div>
-        <span className="text-sm font-medium text-[var(--md-sys-color-primary)]">{valueText ? valueText(dragging) : dragging}</span>
-      </div>
-      <Slider value={dragging} min={min} max={max} onChange={setDragging} onCommit={onCommit} ariaLabel={title} />
-    </div>
   );
 }
 

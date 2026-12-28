@@ -1,7 +1,6 @@
 import type { LanguageCode } from "../types/bridge";
 
 const DICT = {
-  appName: ["Ghost Downloader", "Ghost Downloader"],
   navTasks: ["下载任务", "Tasks"],
   navSettings: ["设置", "Settings"],
   newTask: ["新建任务", "New Task"],
@@ -38,7 +37,6 @@ const DICT = {
   actionChecksum: ["校验和", "Checksum"],
   actionRedownload: ["重新下载", "Redownload"],
   actionMoveToFront: ["移至队首", "Move to Front"],
-  actionEdit: ["编辑选项", "Edit Options"],
   actionFiles: ["选择文件", "Select Files"],
   actionSelect: ["批量选择", "Select"],
   actionCancel: ["取消", "Cancel"],
@@ -103,7 +101,6 @@ const DICT = {
   conflictApplyRest: ["应用到其余冲突", "Apply to remaining conflicts"],
   serviceStatus: ["监听状态", "Listen Status"],
   serviceListening: ["监听中", "Listening"],
-  serviceConnected: ["已连接", "Connected"],
   serviceIdle: ["未启动", "Stopped"],
   serviceFailed: ["启动失败", "Failed"],
   runtimeInstall: ["安装", "Install"],

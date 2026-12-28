@@ -151,13 +151,6 @@ class WindowHook(QObject):
 
     @staticmethod
     def _hasNavItem(nav: Any, routeKey: str) -> bool:
-        items = getattr(nav, "items", None)
-        if isinstance(items, dict) and routeKey in items:
-            return True
-        panel = getattr(nav, "panel", None)
-        panelItems = getattr(panel, "items", None)
-        if isinstance(panelItems, dict) and routeKey in panelItems:
-            return True
         try:
             return nav.widget(routeKey) is not None
         except Exception:
@@ -178,49 +171,27 @@ class WindowHook(QObject):
     def _bindClusterSignals(self) -> None:
         if self._clusterBound:
             return
-        cluster = getattr(self._pack, "cluster", None)
-        if cluster is not None:
-            cluster.connectionChanged.connect(self._onClusterConnectionChanged)
-            cluster.serversChanged.connect(self._onClusterServersChanged)
-            self._clusterBound = True
-            return
-        client = getattr(self._pack, "client", None)
-        if client is not None and hasattr(client, "connectionChanged"):
-            client.connectionChanged.connect(self._onSingleClientConnectionChanged)
-            self._clusterBound = True
+        cluster = self._pack.cluster
+        cluster.connectionChanged.connect(self._onClusterConnectionChanged)
+        cluster.serversChanged.connect(self._onClusterServersChanged)
+        self._clusterBound = True
 
     def _unbindClusterSignals(self) -> None:
         if not self._clusterBound:
             return
-        cluster = getattr(self._pack, "cluster", None)
-        if cluster is not None:
+        cluster = self._pack.cluster
+        for sig, slot in (
+            (cluster.connectionChanged, self._onClusterConnectionChanged),
+            (cluster.serversChanged, self._onClusterServersChanged),
+        ):
             try:
-                cluster.connectionChanged.disconnect(self._onClusterConnectionChanged)
+                sig.disconnect(slot)
             except (RuntimeError, TypeError):
                 pass
-            try:
-                cluster.serversChanged.disconnect(self._onClusterServersChanged)
-            except (RuntimeError, TypeError):
-                pass
-        else:
-            client = getattr(self._pack, "client", None)
-            if client is not None and hasattr(client, "connectionChanged"):
-                try:
-                    client.connectionChanged.disconnect(self._onSingleClientConnectionChanged)
-                except (RuntimeError, TypeError):
-                    pass
         self._clusterBound = False
 
-    def _onSingleClientConnectionChanged(self, connected: bool, statusText: str) -> None:
-        client = getattr(self._pack, "client", None)
-        sid = str(getattr(client, "profileId", "") or "default")
-        self._onClusterConnectionChanged(sid, connected, statusText)
-
     def _onClusterServersChanged(self) -> None:
-        cluster = getattr(self._pack, "cluster", None)
-        if cluster is None:
-            return
-        validIds = {p.id for p in cluster.profiles}
+        validIds = {p.id for p in self._pack.cluster.profiles}
         for sid in list(self._failedBars):
             if sid not in validIds:
                 self._closeFailureBar(sid)
@@ -241,13 +212,8 @@ class WindowHook(QObject):
             self._closeFailureBar(sid)
             return
 
-        cluster = getattr(self._pack, "cluster", None)
-        client = cluster.clientById(sid) if cluster is not None else getattr(self._pack, "client", None)
-        if client is None:
-            return
-        if bool(getattr(client, "isConnecting", False)):
-            return
-        if not bool(getattr(client, "hasCredentials", False)):
+        client = self._pack.cluster.clientById(sid)
+        if client is None or client.isConnecting or not client.hasCredentials:
             return
 
         raw = str(statusText or "").strip()
@@ -277,26 +243,21 @@ class WindowHook(QObject):
         pending = list(self._pendingFailures.items())
         self._pendingFailures.clear()
         for sid, reason in pending:
-            cluster = getattr(self._pack, "cluster", None)
-            client = cluster.clientById(sid) if cluster is not None else getattr(self._pack, "client", None)
-            if client is None or bool(getattr(client, "isConnected", False)):
+            client = self._pack.cluster.clientById(sid)
+            if client is None or client.isConnected:
                 continue
             self._showFailureInfoBar(target, sid, reason)
 
     def _showFailureInfoBar(self, window: QWidget, serverId: str, reason: str) -> None:
         self._closeFailureBar(serverId)
-        cluster = getattr(self._pack, "cluster", None)
-        profile = cluster.profileById(serverId) if cluster is not None else None
-        client = cluster.clientById(serverId) if cluster is not None else getattr(self._pack, "client", None)
+        cluster = self._pack.cluster
+        profile = cluster.profileById(serverId)
+        client = cluster.clientById(serverId)
         if client is None:
             return
 
-        serverName = (
-            (profile.displayName if profile is not None else "")
-            or str(getattr(client, "displayName", "") or "").strip()
-            or "NAS"
-        )
-        isAuto = bool(getattr(profile, "autoConnect", True))
+        serverName = (profile.displayName if profile is not None else "") or client.displayName or "NAS"
+        isAuto = bool(profile.autoConnect) if profile is not None else True
         title = f"{serverName} 自动连接失败" if isAuto else f"{serverName} 连接失败"
 
         infoBar = InfoBar(
@@ -360,16 +321,13 @@ class WindowHook(QObject):
         self._closeFailureBar(serverId, bar)
         self._notifiedFailures.discard(serverId)
         self._pendingFailures.pop(serverId, None)
-        cluster = getattr(self._pack, "cluster", None)
-        client = cluster.clientById(serverId) if cluster is not None else getattr(self._pack, "client", None)
-        if client is not None and hasattr(client, "runAsync"):
+        client = self._pack.cluster.clientById(serverId)
+        if client is not None:
             client.runAsync(client.connect(), owner=self)
 
     def _onSettingsFailureClicked(self, serverId: str, window: QWidget, bar: InfoBar) -> None:
         self._closeFailureBar(serverId, bar)
-        cluster = getattr(self._pack, "cluster", None)
-        if cluster is not None:
-            cluster.setActiveServer(serverId)
+        self._pack.cluster.setActiveServer(serverId)
         self.openNasSettings(window)
 
     def _onFailureBarDestroyed(self, serverId: str, bar: InfoBar) -> None:
@@ -427,7 +385,7 @@ class WindowHook(QObject):
         localService = getattr(taskPage, "_taskService", None)
         if localService is None:
             return
-        source = getattr(self._pack, "cluster", None) or self._pack.client
+        source = self._pack.cluster
         if not isinstance(localService, MergedTaskServiceProxy):
             taskPage._taskService = MergedTaskServiceProxy(localService, source)
 
@@ -448,13 +406,7 @@ class WindowHook(QObject):
                 liveCards = getattr(taskPage, "_liveCards", None) or {}
                 if not liveCards:
                     return
-                updatedIds: set[str] = set()
-                for u in (updates or []):
-                    tid = getattr(u, "taskId", None)
-                    if isinstance(tid, str) and tid:
-                        updatedIds.add(tid)
-                    elif isinstance(u, dict) and u.get("id"):
-                        updatedIds.add(f"nas:{u['id']}")
+                updatedIds = {u.taskId for u in (updates or []) if getattr(u, "taskId", "")}
                 for tid, card in list(liveCards.items()):
                     if str(tid).startswith("nas:") and (not updatedIds or tid in updatedIds):
                         card.refresh(force=True)

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ComponentType } from "react";
 import { useAppStore } from "../bridge/store";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import { translate, type I18nKey } from "../i18n";
 import { Icon, type IconName } from "../components/md3/Icon";
 import { IconButton } from "../components/md3/Button";
@@ -35,15 +36,16 @@ const SECTION_MAP: Record<SectionId, ComponentType<{ activeAnchor: string | null
 export function SettingsView({ onMobileSubPageChange }: { onMobileSubPageChange?: (isSubPage: boolean) => void } = {}) {
   const platform = useAppStore((s) => s.platform);
   const language = useAppStore((s) => s.language);
+  const isDesktop = useMediaQuery("(min-width: 768px)");
   const [section, setSection] = useState<SectionId>("download");
   const [mobileSubPage, setMobileSubPage] = useState<SectionId | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeAnchor, setActiveAnchor] = useState<string | null>(null);
 
   useEffect(() => {
-    onMobileSubPageChange?.(mobileSubPage !== null);
+    onMobileSubPageChange?.(!isDesktop && mobileSubPage !== null);
     return () => onMobileSubPageChange?.(false);
-  }, [mobileSubPage, onMobileSubPageChange]);
+  }, [isDesktop, mobileSubPage, onMobileSubPageChange]);
 
   const navItems = useMemo(() => NAV_CONFIG.map((item) => {
     const isDocker = platform === "docker";
@@ -112,64 +114,66 @@ export function SettingsView({ onMobileSubPageChange }: { onMobileSubPageChange?
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <div className="flex flex-col h-full min-h-0 md:hidden">
-        {!ActiveMobileSection ? (
-          <>
-            <div className="px-4 pt-5 pb-3 space-y-3 shrink-0">
-              <h1 className="text-[28px] font-medium tracking-tight leading-tight">{translate(language, "navSettings")}</h1>
-              {searchBox}
-            </div>
-            <div className="flex-1 overflow-y-auto px-4 pb-16">
-              {MOBILE_GROUPS.map(([group, title]) => (
-                <SettingSection key={group} title={title}>
-                  {navItems.filter((i) => i.group === group).map((item) => (
-                    <ActionSettingRow key={item.id} title={item.label} subtitle={item.subtitle} leading={<Icon name={item.icon} size={20} />} onClick={() => { setSection(item.id); setMobileSubPage(item.id); }} />
-                  ))}
-                </SettingSection>
-              ))}
-            </div>
-          </>
-        ) : (
-          <>
-            <header className="flex items-center gap-3 px-3 min-h-[64px] shrink-0 bg-[var(--md-sys-color-surface)]">
-              <IconButton variant="tonal" label="返回" onClick={() => setMobileSubPage(null)} className="!bg-[var(--md-sys-color-surface-container-low)] !text-[var(--md-sys-color-on-surface)]">
-                <Icon name="arrow_back" size={20} />
-              </IconButton>
-              <h2 className="text-[20px] font-medium truncate">{mobileActiveItem?.label ?? translate(language, "navSettings")}</h2>
-            </header>
-            <div className="flex-1 overflow-y-auto px-4 pt-1 pb-8" style={{ paddingBottom: "max(2rem, env(safe-area-inset-bottom))" }}>
-              <ActiveMobileSection activeAnchor={activeAnchor} />
-            </div>
-          </>
-        )}
-      </div>
-
-      <div className="hidden md:flex flex-col h-full min-h-0">
-        <div className="flex items-center justify-between gap-3 px-7 pt-5 pb-3 shrink-0">
-          <h1 className="text-2xl font-medium tracking-tight">{translate(language, "navSettings")}</h1>
-          {searchBox}
+      {!isDesktop ? (
+        <div className="flex flex-col h-full min-h-0">
+          {!ActiveMobileSection ? (
+            <>
+              <div className="px-4 pt-5 pb-3 space-y-3 shrink-0">
+                <h1 className="text-[28px] font-medium tracking-tight leading-tight">{translate(language, "navSettings")}</h1>
+                {searchBox}
+              </div>
+              <div className="flex-1 overflow-y-auto px-4 pb-16">
+                {MOBILE_GROUPS.map(([group, title]) => (
+                  <SettingSection key={group} title={title}>
+                    {navItems.filter((i) => i.group === group).map((item) => (
+                      <ActionSettingRow key={item.id} title={item.label} subtitle={item.subtitle} leading={<Icon name={item.icon} size={20} />} onClick={() => { setSection(item.id); setMobileSubPage(item.id); }} />
+                    ))}
+                  </SettingSection>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <header className="flex items-center gap-3 px-3 min-h-[64px] shrink-0 bg-[var(--md-sys-color-surface)]">
+                <IconButton variant="tonal" label="返回" onClick={() => setMobileSubPage(null)} className="!bg-[var(--md-sys-color-surface-container-low)] !text-[var(--md-sys-color-on-surface)]">
+                  <Icon name="arrow_back" size={20} />
+                </IconButton>
+                <h2 className="text-[20px] font-medium truncate">{mobileActiveItem?.label ?? translate(language, "navSettings")}</h2>
+              </header>
+              <div className="flex-1 overflow-y-auto px-4 pt-1 pb-8" style={{ paddingBottom: "max(2rem, env(safe-area-inset-bottom))" }}>
+                <ActiveMobileSection activeAnchor={activeAnchor} />
+              </div>
+            </>
+          )}
         </div>
-        <div className="flex-1 min-h-0 flex gap-5 px-7 pb-6 overflow-hidden">
-          <nav className="flex flex-col gap-1 overflow-y-auto w-[224px] shrink-0">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setSection(item.id)}
-                className={`flex items-center gap-3 px-4 h-11 rounded-full text-sm whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
-                  section === item.id ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-medium" : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container)]"
-                }`}
-              >
-                <Icon name={item.icon} size={19} />
-                <span>{item.label}</span>
-              </button>
-            ))}
-          </nav>
-          <div className="flex-1 min-w-0 overflow-y-auto pr-1">
-            <div className="max-w-[760px]"><ActiveDesktopSection activeAnchor={activeAnchor} /></div>
+      ) : (
+        <div className="flex flex-col h-full min-h-0">
+          <div className="flex items-center justify-between gap-3 px-7 pt-5 pb-3 shrink-0">
+            <h1 className="text-2xl font-medium tracking-tight">{translate(language, "navSettings")}</h1>
+            {searchBox}
+          </div>
+          <div className="flex-1 min-h-0 flex gap-5 px-7 pb-6 overflow-hidden">
+            <nav className="flex flex-col gap-1 overflow-y-auto w-[224px] shrink-0">
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSection(item.id)}
+                  className={`flex items-center gap-3 px-4 h-11 rounded-full text-sm whitespace-nowrap transition-colors cursor-pointer shrink-0 ${
+                    section === item.id ? "bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] font-medium" : "text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container)]"
+                  }`}
+                >
+                  <Icon name={item.icon} size={19} />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </nav>
+            <div className="flex-1 min-w-0 overflow-y-auto pr-1">
+              <div className="max-w-[760px]"><ActiveDesktopSection activeAnchor={activeAnchor} /></div>
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

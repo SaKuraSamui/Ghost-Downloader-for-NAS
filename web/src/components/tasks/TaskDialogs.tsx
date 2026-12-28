@@ -36,7 +36,9 @@ export function DeleteTasksDialog({ open, count, defaultDeleteFiles, onOpenChang
 }
 
 export function SpeedLimitDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
-  const { language, settings, updateSetting } = useAppStore();
+  const language = useAppStore((s) => s.language);
+  const settings = useAppStore((s) => s.settings);
+  const updateSetting = useAppStore((s) => s.updateSetting);
   const [enabled, setEnabled] = useState(false);
   const [limitKb, setLimitKb] = useState("4096");
 

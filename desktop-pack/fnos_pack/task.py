@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from .client import NasClient, NasCluster
 
 NAS_TASK_PREFIX = "nas:"
-VIDEO_EXTENSIONS = frozenset({".mp4", ".mkv", ".webm", ".mov", ".flv", ".avi", ".m4v", ".ts"})
+VIDEO_EXTENSIONS = frozenset({".mp4", ".mkv", ".webm", ".mov", ".flv", ".avi", ".m4v", ".ts", ".wmv"})
 
 
 def makeNasTaskId(remoteId: str, serverId: str = "") -> str:
@@ -290,34 +290,30 @@ class NasTask(Task):
 
 
 class MergedTaskServiceProxy:
-    """Thin proxy wrapping local TaskService + NasCluster (or single NasClient) for TaskPage."""
+    """Thin proxy wrapping local TaskService + NasCluster for TaskPage."""
 
-    def __init__(self, localService: Any, nasSource: NasCluster | NasClient) -> None:
+    def __init__(self, localService: Any, nasCluster: NasCluster) -> None:
         self._local = localService
-        self._nas = nasSource
+        self._nas = nasCluster
 
     @property
     def localService(self) -> Any:
         return self._local
 
     @property
-    def nasCluster(self) -> Any:
+    def nasCluster(self) -> NasCluster:
         return self._nas
 
     @property
-    def nasClient(self) -> Any:
-        return self._nas.activeClient if hasattr(self._nas, "activeClient") else self._nas
+    def nasClient(self) -> NasClient:
+        return self._nas.activeClient
 
     def _clientFor(self, task: NasTask) -> NasClient | None:
-        if hasattr(self._nas, "clientById"):
-            client = self._nas.clientById(task.serverId) if task.serverId else None
-            return client or self._nas.activeClient
-        return self._nas
+        client = self._nas.clientById(task.serverId) if task.serverId else None
+        return client or self._nas.activeClient
 
     def _connectedClients(self) -> list[NasClient]:
-        if hasattr(self._nas, "connectedClients"):
-            return list(self._nas.connectedClients)
-        return [self._nas] if getattr(self._nas, "isConnected", False) else []
+        return list(self._nas.connectedClients)
 
     @property
     def tasks(self) -> list[Task]:
